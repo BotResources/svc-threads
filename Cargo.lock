@@ -483,6 +483,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "br-llm-messages"
+version = "2.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "br-scope-declaration-contract"
 version = "0.1.0"
 source = "git+https://github.com/BotResources/br-rust-common?tag=br-scope-declaration-contract%2Fv0.1.0#cb9bbb3c5da89718f78719c9ca4f9b3d02972c8a"
@@ -833,10 +842,10 @@ dependencies = [
 
 [[package]]
 name = "contract-threads"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "br-core-integration",
- "br-llm-messages 2.1.0",
+ "br-llm-messages 2.2.0",
  "chrono",
  "serde",
  "serde_json",
@@ -3684,7 +3693,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svc-threads"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "async-graphql",
  "br-core-auth",
@@ -3697,7 +3706,7 @@ dependencies = [
  "chrono",
  "conformance-directory",
  "conformance-scope",
- "contract-threads 0.10.0",
+ "contract-threads 0.10.1",
  "contract-threads 0.4.0",
  "contract-threads 0.9.0",
  "dotenvy",

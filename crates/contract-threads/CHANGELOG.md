@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD tags a version only once its heading
 exists.
 
+## 0.10.1 - 2026-12-01
+
+The published language of Threads 0.13.1 (registry patch 0.13.1). A re-pin on
+`br-llm-messages` 2.2.0, which adds the compaction entry and block of its
+conversation; no change of the public surface.
+
+### Changed
+
+- `br-llm-messages` 2.1.0 → 2.2.0.
+
 ## 0.10.0 - 2026-11-23
 
 The published language of Threads 0.12 (registry patch 0.12.0): a thread's
