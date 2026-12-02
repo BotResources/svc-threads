@@ -12,9 +12,7 @@ publish = false
 [workspace.dependencies]
 contract-threads = { path = "crates/contract-threads", version = "0.10.1" }
 
-# DEVELOPMENT ONLY — to be replaced by the line below once the tag exists:
-# br-llm-messages = { git = "https://github.com/BotResources/br-llm-messages-rs", package = "br-llm-messages", tag = "br-llm-messages/v2.2.0", version = "2.2.0" }
-br-llm-messages = { path = "../br-llm-messages-rs-wt-compaction/crates/br-llm-messages", version = "2.2.0" }
+br-llm-messages = { git = "https://github.com/BotResources/br-llm-messages-rs", package = "br-llm-messages", tag = "br-llm-messages/v2.2.0", version = "2.2.0" }
 
 service-engine = { git = "https://github.com/BotResources/br-service-engine", package = "service-engine", tag = "br-service-engine/v0.4.2", version = "0.4.2" }
 br-core-auth = { git = "https://github.com/BotResources/br-rust-common", package = "br-core-auth", tag = "br-core-auth/v0.1.0", version = "0.1.0" }

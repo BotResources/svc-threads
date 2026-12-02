@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD publishes a version only once its
 heading exists.
 
-## 0.13.1 - 2026-12-01
+## 0.13.1 - 2026-12-02
 
 Threads 0.13.1 (registry patch 0.13.1): a thread stores what `br-llm-messages`
 2.2 adds, a compaction. No command, query or published language changes:
