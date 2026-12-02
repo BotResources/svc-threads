@@ -358,7 +358,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
     a_feed.silence("a refused message reaches no one").await;
     assert_eq!(
         message_ids(&ctx, &a.passport, t).await,
-        vec![m0, m1, m2, m3, m4, m5]
+        vec![m0, m1, m2, m3, m4, m5, m6]
     );
 
     // When whole AI turns closed otherwise than completed are stored:

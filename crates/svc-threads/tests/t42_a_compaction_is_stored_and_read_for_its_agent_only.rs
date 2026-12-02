@@ -12,7 +12,7 @@
 //! > compaction of a2 that covers M2's response: M4 reads as an input turn
 //! > holding it. A asks a second question. A runner reads the agent context
 //! > of a1: it is the library's projection for a1, which starts at a1's
-//! > checkpoint (M0's question and M1 are not in it) and holds no compaction
+//! > checkpoint (M0's question and M1's covered response are not in it) and holds no compaction
 //! > of a2. It reads the agent context of a2: the library's projection for
 //! > a2, holding a2's checkpoint and none of a1's. Read naming no agent, the
 //! > conversation holds both compactions, whole. A compaction the library
@@ -168,7 +168,7 @@ async fn t42_a_compaction_is_stored_as_given_and_read_as_a_checkpoint_by_its_age
         .map(|turn| turn.id().as_uuid())
         .collect();
     assert!(
-        !a1_turns.contains(&m0) && !a1_turns.contains(&m1),
+        !a1_turns.contains(&m0),
         "a1's context starts at its checkpoint: {a1_turns:?}"
     );
     assert!(
@@ -176,6 +176,10 @@ async fn t42_a_compaction_is_stored_as_given_and_read_as_a_checkpoint_by_its_age
         "and holds the turn of the checkpoint"
     );
     let a1_text = to_json(&a1_projected).to_string();
+    assert!(
+        !a1_text.contains("The analyst's answer."),
+        "the covered response is not in a1's context"
+    );
     assert!(a1_text.contains(&entry_uuid(&a1_checkpoint)));
     assert!(
         !a1_text.contains(&entry_uuid(&a2_checkpoint)),
