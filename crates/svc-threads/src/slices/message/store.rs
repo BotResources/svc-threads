@@ -1042,14 +1042,22 @@ mod tests {
                 format!("CREATE TABLE {table}"),
                 format!("ADD CONSTRAINT {constraint}"),
             ];
-            let Some(from) = anchors.iter().find_map(|anchor| migration.find(anchor.as_str()))
+            let Some(from) = anchors
+                .iter()
+                .find_map(|anchor| migration.find(anchor.as_str()))
             else {
                 continue;
             };
             let rest = &migration[from..];
             let rest = &rest[rest.find("CHECK (kind IN (").expect("the kind CHECK")..];
             let rest = &rest[..rest.find("))").expect("the end of the kind CHECK")];
-            admitted = Some(rest.split('\'').skip(1).step_by(2).map(str::to_owned).collect());
+            admitted = Some(
+                rest.split('\'')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_owned)
+                    .collect(),
+            );
         }
         admitted.expect("a kind CHECK")
     }

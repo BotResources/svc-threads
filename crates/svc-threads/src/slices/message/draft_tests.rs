@@ -585,9 +585,14 @@ fn a_keepalive_changes_neither_a_stream_that_produces_nor_one_already_refused() 
 }
 
 fn a_compaction_of(agent: AgentId, covers: EntryId) -> TurnEntry {
-    Compaction::new(EntryId::from_uuid(v7()).unwrap(), agent, "A checkpoint.", covers)
-        .unwrap()
-        .into()
+    Compaction::new(
+        EntryId::from_uuid(v7()).unwrap(),
+        agent,
+        "A checkpoint.",
+        covers,
+    )
+    .unwrap()
+    .into()
 }
 
 #[test]
@@ -620,7 +625,11 @@ fn a_compaction_chunk_of_another_agent_than_the_message_fails_it_disallowed_kind
     );
     let mut writer = Writer::new();
     writer.entry(a_compaction_of(other, EntryId::from_uuid(v7()).unwrap()));
-    assert_eq!(writer.draft.refusal(), None, "the stream cannot know the agent");
+    assert_eq!(
+        writer.draft.refusal(),
+        None,
+        "the stream cannot know the agent"
+    );
     let closed = writer.closed_for(agent, CloseKind::Complete);
     assert_eq!(closed.status, MessageStatus::Failed);
     assert_eq!(closed.reason, Some("disallowed_kind"));
