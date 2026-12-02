@@ -103,6 +103,33 @@ impl TurnDraft {
         self.probe.get_or_insert_with(probe_turn)
     }
 
+    /// A compaction belongs to the agent of the turn that holds it, and the
+    /// probe does not know the message's agent: it takes the agent of the first
+    /// compaction it is shown, so the library's agent rule judges the later
+    /// ones. The turn of the judgment holds the real agent and rules finally.
+    fn adopt_agent_of(&mut self, entry: &TurnEntry) {
+        let TurnEntry::Compaction(compaction) = entry else {
+            return;
+        };
+        let probe = self.probe_mut();
+        if probe.agent() == compaction.agent()
+            || probe
+                .entries()
+                .iter()
+                .any(|held| matches!(held, TurnEntry::Compaction(_)))
+        {
+            return;
+        }
+        let mut next = AITurn::open(probe.id(), compaction.agent(), probe.author().clone());
+        if probe
+            .entries()
+            .iter()
+            .all(|held| next.push_entry(held.clone()).is_ok())
+        {
+            self.probe = Some(next);
+        }
+    }
+
     fn holds_entry(&self, entry: Uuid) -> bool {
         self.items.iter().any(|item| match item {
             Item::Entry { entry: held, .. } => held.id().as_uuid() == entry,
@@ -146,6 +173,7 @@ impl TurnDraft {
                     }
                     _ => {}
                 }
+                self.adopt_agent_of(&entry);
                 self.probe_mut()
                     .push_entry(entry.clone())
                     .map_err(|error| StreamRefusal::library(&error))?;

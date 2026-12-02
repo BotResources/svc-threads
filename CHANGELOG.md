@@ -15,6 +15,18 @@ Threads 0.13.1 (registry patch 0.13.1): a thread stores what `br-llm-messages`
 2.2 adds, a compaction. No command, query or published language changes:
 `contract-threads` moves to 0.10.1, a pin only.
 
+### Fixed
+
+- A compaction sent as an entry chunk of a stream no longer closes its message
+  failed with `disallowed_kind`: the stream's probe turn took a stand-in agent,
+  which the library refuses for a compaction of any real agent. The probe now
+  takes the agent of the first compaction it folds.
+
+### Changed
+
+- A message closed failed because its stream or its closure was refused now
+  leaves a warning in the log (code, sequence, object, location).
+
 ### Added
 
 - A compaction entry (`compaction`) is stored in an input turn and in an AI
