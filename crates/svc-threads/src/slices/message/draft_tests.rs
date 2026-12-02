@@ -114,6 +114,21 @@ impl Writer {
         self.entry(entry.into())
     }
 
+    pub(crate) fn turn(&self) -> TurnId {
+        self.turn
+    }
+
+    pub(crate) fn judged_for(&self, agent: AgentId) -> Judged {
+        self.draft
+            .judge(
+                self.turn,
+                agent,
+                &Author::new("Analyst").unwrap(),
+                &HashSet::new(),
+            )
+            .unwrap()
+    }
+
     pub(crate) fn judged(&self) -> Judged {
         self.judged_holding(&HashSet::new())
     }

@@ -17,6 +17,11 @@ Threads 0.13.1 (registry patch 0.13.1): a thread stores what `br-llm-messages`
 
 ### Fixed
 
+- A compaction is ruled against its thread, not against its turn alone: one that
+  covers no entry stored before it, or an entry with a runtime call of its agent
+  left open, is refused `MESSAGE_INVALID` when stored whole, and fails its
+  message when it arrives in a stream. Nothing of a message still streaming can
+  be covered by a later one.
 - A compaction sent as an entry chunk of a stream no longer closes its message
   failed with `disallowed_kind`: the stream's probe turn took a stand-in agent,
   which the library refuses for a compaction of any real agent. The probe now

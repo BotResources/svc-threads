@@ -23,7 +23,7 @@ pub struct StreamRefusal {
 }
 
 impl StreamRefusal {
-    fn library(error: &Error) -> Self {
+    pub(super) fn library(error: &Error) -> Self {
         Self {
             seq: None,
             code: MessageInvalidError::of_library(error.code()).as_str(),
@@ -276,6 +276,19 @@ impl TurnDraft {
         author: &Author,
         held: &HashSet<Uuid>,
     ) -> Result<Judged, EngineError> {
+        self.judge_barring(turn, agent, author, held, None)
+    }
+
+    /// The judgment cut before the item that declares the object of `barred`,
+    /// which is then the stream's refusal.
+    pub fn judge_barring(
+        &self,
+        turn: TurnId,
+        agent: AgentId,
+        author: &Author,
+        held: &HashSet<Uuid>,
+        barred: Option<&StreamRefusal>,
+    ) -> Result<Judged, EngineError> {
         let mut judged = Judged {
             turn: AITurn::open(turn, agent, author.clone()),
             items: Vec::with_capacity(self.items.len()),
@@ -286,6 +299,12 @@ impl TurnDraft {
         let declared = self.declared_by_entry()?;
         for item in &self.items {
             let ids = item_ids(item, &declared)?;
+            if let Some(barred) = barred
+                && barred.object_id.is_some_and(|id| ids.contains(&id))
+            {
+                judged.cut(barred.clone());
+                break;
+            }
             if let Some(clash) = ids.iter().find(|id| seen.contains(id) || held.contains(id)) {
                 judged.cut(StreamRefusal {
                     seq: None,
