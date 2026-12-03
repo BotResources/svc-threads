@@ -41,11 +41,16 @@ member's read mark — and serves them, live, to their members.
   (`created_at`, then id). A message names no other message. A command
   erases the end of the list (`message.erase`), for an edit, a regeneration or
   a deletion in a conversation.
+- A thread is forked from one of its messages (`thread.fork`): a new thread,
+  with its own owner and members, holding a copy of the messages up to that
+  one, their content and artifacts, each copy under an id derived from the
+  fork's (`contract_threads::fork_copy_id`). Nothing passes between the two
+  afterwards; `threadsForks` lists a thread's forks.
 - Threads runs no AI logic. A conversation's title is set by command
   (`thread.set_title`) or by a runner (`threadsSetTitle`, for any thread);
   naming a conversation is the commanding services' and the runners' concern.
 
-**Status: 0.13.1.** See [CHANGELOG.md](CHANGELOG.md).
+**Status: 0.14.0.** See [CHANGELOG.md](CHANGELOG.md).
 
 ## Layout
 
@@ -81,6 +86,22 @@ role), the NATS streams `INTEGRATION_CMD`, `INTEGRATION_EVT` (bounded
 `max_age`) and `STREAMING_threads` (subjects `stream.threads.>`, `max_age`
 within 24 h), the `PUBLISHED_LANGUAGE` KV bucket, and an S3-compatible bucket
 honouring POST-policy checksum conditions.
+
+## Deploy: 0.13.1 → 0.14.0
+
+0.14.0 is additive: a new command, a new event, a new query and two new
+fields on `ThreadView`.
+
+- **Migration `9800000011`** adds two nullable columns and an index to
+  `threads.thread`, and replaces the uniqueness of `artifact.blob_ref` with
+  an index. No row changes.
+- **Commanding services** that fork move to `contract-threads` 0.11.0. A
+  consumer of `thread.refused` built on an earlier contract cannot decode
+  `FORK_TOO_LARGE` (the reason enum is closed): move it to 0.11.0 before any
+  service sends `thread.fork`.
+- **A service that holds rows about messages** subscribes to `thread.forked`
+  to copy them for the fork: the copy of an origin message is
+  `fork_copy_id(fork, message id)`.
 
 ## Deploy: 0.13.0 → 0.13.1
 

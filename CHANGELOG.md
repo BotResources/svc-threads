@@ -9,6 +9,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD publishes a version only once its
 heading exists.
 
+## 0.14.0
+
+Threads 0.14 (registry patch 0.14.0): a thread is forked from one of its
+messages. `contract-threads` moves to 0.11.0 (`ForkThread`, `ThreadForked`,
+`fork_copy_id`, `FORK_MAX_MESSAGES`, `FORK_TOO_LARGE`).
+
+### Added
+
+- Command `thread.fork` (`integration.cmd.threads.thread.fork.v1`): a new
+  thread, under the caller's id, holding a copy of an origin thread up to a
+  named message, that message included or not, with its own owner, members
+  and optional title, judged as at a creation. In one transaction the fork
+  receives the origin's resources and its messages up to the named one in list
+  order, a `STREAMING` message left out, each with its author (a user author
+  kept whether or not a member of the fork), Job, status, deleted mark,
+  `created_at`, `edited_at`, observed time, entries, blocks and annotations,
+  and the `ATTACHED` artifacts of the copied messages. The fork is born
+  `OPEN`, not resolved, without parent. The origin is forked whatever its
+  status and resolution, and does not change: no version, activity or fact.
+  Members, read marks and child threads are not copied.
+- Every copy takes `fork_copy_id(fork, origin id)`. A block's entry, parent
+  and call, a citation, an annotation's entry and an `ARTIFACT` annotation's
+  artifact, an agent mail's `in_reply_to`, a compaction's `covers_up_to` and
+  an agent request's tool-call origin follow their copies; a thread, a Job,
+  another conversation, a request, a task, and an entry outside the copy keep
+  their ids. The copies' ids are held like any message's: none is used again.
+- Refusals, in order: `ID_NOT_UUIDV7`, `KEY_REUSED`, `TITLE_EMPTY`,
+  `TITLE_TOO_LONG`, `USER_UNKNOWN`, `THREAD_NOT_FOUND` (the origin),
+  `MESSAGE_NOT_FOUND` (not a message of the origin, an erased one included),
+  `FORK_TOO_LARGE` (more than 10,000 messages to copy; `max_messages`,
+  `messages`). A copy id some writer already holds is refused `KEY_REUSED`
+  (`ids`). A refusal creates nothing.
+- Event `thread.forked` (`integration.evt.threads.thread.forked.v1`), one per
+  confirmed fork, staged with its `thread.confirmed` in the fork's transaction
+  and replayed with it on a redelivered command: the fork, its origin thread
+  and message, `including`, its owner and the origin's copied messages in
+  list order.
+- The fork's `Created` fact carries its origin thread and message,
+  `including` and `copied_messages`; the copies record no fact of their own.
+- `ThreadView.forkedFromThreadId` and `forkedFromMessageId`; query
+  `threadsForks(threadId, size, after)`, a member's forks of a thread, the
+  oldest first (creation, then id), by pages after a given fork, still served
+  once the origin is deleted. A fork shows in its members' lists and live
+  deltas like any thread, and publishes its members, resources and summary
+  entries.
+- Migration `9800000011_fork`: `thread.forked_from_thread_id` and
+  `forked_from_message_id` (both set or both null, no foreign key) and the
+  index `thread_fork_idx`; `artifact.blob_ref` is no longer unique (index
+  `artifact_blob_ref_idx`).
+
+### Changed
+
+- An artifact copied into a fork shares the bytes of the artifact it copies.
+  Removing either never removes the other's bytes: an artifact whose blob
+  another artifact holds releases nothing to the engine, and the purge after
+  a removal deletes the bytes once no artifact holds them.
+- Messages, their content and their held ids, and artifacts, are inserted
+  with one statement per table whatever their number.
+
 ## 0.13.1 - 2026-12-02
 
 Threads 0.13.1 (registry patch 0.13.1): a thread stores what `br-llm-messages`
