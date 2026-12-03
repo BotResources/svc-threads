@@ -36,15 +36,28 @@
 //! - **"An event without owner_id"**: the key is absent from the payload as
 //!   published, not `null`.
 //!
+//! Readings beyond the gesture, from the offers:
+//!
+//! - **The published language is exact.** The event's payload, as published,
+//!   holds exactly the keys the forked offer names (`owner_id` only when there
+//!   is an owner); F's summary entry holds exactly the keys the summary offer
+//!   names for a titled, unresolved thread without parent — a fork adds no key
+//!   of its own to it.
+//! - **The envelope.** `thread.forked` is enveloped as Threads envelopes its
+//!   confirmations: its `event_type` is the confirmation's, the fact `forked`
+//!   in place of `confirmed`, and its `version` is the confirmation's, 1. (The
+//!   offer spells the type `threads.thread.forked`; the scenario compares with
+//!   what the bus carries for `thread.confirmed` rather than with a literal.)
+//!
 //! Channels: the answers and the `thread.forked` events (4); the members,
 //! resources and summary entries (4); the store and the fact log.
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use br_util_nats_fabric::Revision;
+use br_util_nats_fabric::{KvKey, Revision};
 use common::content::reply;
 use common::flows::{
     ai, answer, await_members_equal, command, create, creation, fork_confirmed, fork_of,
@@ -53,9 +66,24 @@ use common::flows::{
 use common::forked::{Forked, ForkedEvents};
 use common::{PUSH_TIMEOUT, QUIET_WINDOW, TestContext, eventually, facts, store as stored};
 use contract_threads::{ReasonCode, ThreadForked, ThreadStatus};
+use serde_json::Value;
 use uuid::Uuid;
 
 const DUPLICATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// The keys of a JSON object.
+fn keys_of(value: &Value) -> BTreeSet<String> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("a JSON object: {value}"))
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn keys(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
 
 /// The revisions of `thread`'s members, resources and summary entries, once
 /// their relays had the quiet window to write anything still owed.
@@ -133,6 +161,40 @@ async fn t47_a_confirmed_fork_publishes_one_forked_event_and_the_forks_entries()
             copied_message_ids: vec![m1, m2],
         }
     );
+    // And the payload as published holds exactly the offer's keys.
+    assert_eq!(
+        keys_of(&forked[0].raw_payload),
+        keys(&[
+            "thread_id",
+            "origin_thread_id",
+            "message_id",
+            "including",
+            "owner_id",
+            "copied_message_ids"
+        ]),
+        "{}",
+        forked[0].raw_payload
+    );
+    // And its envelope is named as the command's confirmation is named: the
+    // same service and noun, the fact `forked`, the same version, 1.
+    let confirmations = ctx.answers.envelopes_for(sent);
+    let (confirmed_type, confirmed_version) = confirmations
+        .first()
+        .cloned()
+        .expect("the confirmation's envelope");
+    assert!(
+        confirmed_type.ends_with("thread.confirmed"),
+        "a confirmation's event_type: {confirmed_type}"
+    );
+    assert_eq!(
+        (forked[0].event_type.clone(), forked[0].version),
+        (
+            confirmed_type.replace("thread.confirmed", "thread.forked"),
+            confirmed_version
+        ),
+        "thread.forked is enveloped as thread.confirmed is"
+    );
+    assert_eq!(forked[0].version, 1);
     // And the KV holds F's members — owner B, users B and C —, its resources
     // {kms:[k1]}, and its summary: title "T", OPEN, no parent.
     await_members_equal(&ctx, f, Some(b.id), &[b.id, c.id], "F's members entry").await;
@@ -157,6 +219,30 @@ async fn t47_a_confirmed_fork_publishes_one_forked_event_and_the_forks_entries()
         (summary.parent_thread_id, summary.origin_block_id),
         (None, None),
         "no parent: {summary:?}"
+    );
+    // And the summary entry as published holds exactly the offer's keys for
+    // an untitled-no-more, unresolved thread without parent: no fork origin
+    // was added to it.
+    let raw_summary: Value = serde_json::from_slice(
+        &ctx.nats
+            .pl_get_raw(
+                &KvKey::new(contract_threads::summary::summary_key(f))
+                    .expect("a summary key is a valid KV key"),
+            )
+            .await
+            .expect("F's summary entry"),
+    )
+    .expect("a JSON summary");
+    assert_eq!(
+        keys_of(&raw_summary),
+        keys(&[
+            "thread_id",
+            "title",
+            "status",
+            "created_at",
+            "last_activity_at"
+        ]),
+        "{raw_summary}"
     );
     // And O's three entries are unchanged.
     assert_eq!(published_revisions(&ctx, o).await, o_published);
@@ -218,8 +304,15 @@ async fn t47_a_confirmed_fork_publishes_one_forked_event_and_the_forks_entries()
     // Then its event carries no owner_id.
     let forked = caused(&events, sent, 1, "the ownerless fork's event").await;
     assert_eq!(forked.len(), 1, "{forked:?}");
-    assert!(
-        forked[0].raw_payload.get("owner_id").is_none(),
+    assert_eq!(
+        keys_of(&forked[0].raw_payload),
+        keys(&[
+            "thread_id",
+            "origin_thread_id",
+            "message_id",
+            "including",
+            "copied_message_ids"
+        ]),
         "no owner_id key: {}",
         forked[0].raw_payload
     );

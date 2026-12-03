@@ -277,11 +277,29 @@ in that output.
   the fork; its `version` is set aside (the specification is silent) and its
   `affordances` asserted on their own.
 - **"No bytes remain"** is read on the bucket: no object, whatever its key,
-  holds the file's bytes (`artifacts::objects_holding`).
-- **Scenarios.** T42 (`t42_forking_a_thread_copies_it_up_to_a_message.rs`),
-  T43, T44, T45 (two tests: the refusals; the 10,001 messages, minutes on its
-  own), T46 (two tests: the gesture; the bounds of the list, shaped like T33),
-  T47. The local compaction scenario of 0.13.1 already holds the file prefix
+  holds the file's bytes (`artifacts::objects_holding`). **Known limit**
+  (operator's decision, to be recorded as a contract breach): a read access
+  signed before an artifact's removal may keep serving until it expires while
+  another thread holds the same bytes; T44 asserts only that no new read
+  access is given, and that the last access dies with the last holder.
+- **Born like a creation.** A fork is at version 1; its thread facts are
+  exactly a creation's (`Created`, then `MembersAdded` when it has members,
+  `facts::assert_fork_born`); each copy is a message at version 1; a copied
+  artifact has no `artifact` fact of its own.
+- **The copy oracle remaps attached artifacts** too: `copies::ids_held` adds
+  the `content.artifact_id` of every `ARTIFACT` annotation to the copied
+  objects, so an un-remapped artifact reference reads as a defect.
+- **The event's envelope** is compared with the fork command's
+  `thread.confirmed` as the bus carries it (`Answers::envelopes_for`): the same
+  `event_type` with `forked` for `confirmed`, the same `version` (1). Its
+  payload, and F's summary entry, hold exactly the keys their offers name.
+- **Scenarios.** T42 (two tests: the gesture, with the isolation of the fork
+  after it, its live feed and its copied user turns' time; the copy of
+  `CANCELLED` and `FAILED` messages), T43 (two tests: the gesture; references
+  across messages — compaction, mails, a request made by a tool call), T44,
+  T45 (two tests: the refusals and their order; the 10,001 messages, minutes
+  on its own), T46 (two tests: the gesture; the bounds of the list, shaped
+  like T33), T47. The local compaction scenario of 0.13.1 already holds the file prefix
   `t42_`; it is not a registry test and keeps its name here.
 
 ## 0.13.0 additions — the time a user message's turn carries

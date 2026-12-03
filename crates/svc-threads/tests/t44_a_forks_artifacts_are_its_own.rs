@@ -22,16 +22,28 @@
 //! - **"P is not copied"**: neither P nor an id derived from it is in that
 //!   context, and neither has a read access in F1. P's bytes landed: only the
 //!   attachment makes an artifact one a fork copies.
-//! - **"R is gone" / "R1 is gone"**: no read access is given any more, and the
-//!   one given before fetches nothing, within a bounded time (the bytes leave
-//!   the store just after the commit, T17 / T39).
+//! - **"R is gone" / "R1 is gone"**: no NEW read access to it is given any
+//!   more — to anyone who could read it before. A **known limit**, accepted by
+//!   the operator and to be recorded as a contract breach in the registry: a
+//!   read access signed BEFORE an artifact's removal may keep serving the
+//!   bytes until it expires, while another thread still holds the same bytes;
+//!   so the scenario does not assert that such an access fetches nothing after
+//!   O's deletion nor after F1's erasure. Once no thread holds the bytes any
+//!   more (F2 deleted), the access signed for F2's copy fetches nothing, and
+//!   the bucket holds no object with R's bytes.
 //! - **"No bytes of R remain in the object storage"**: no object of the bucket
 //!   holds R's bytes, whatever its key and however the store kept the copies
 //!   (`common::artifacts::objects_holding`) — read once beforehand to hold
 //!   exactly one.
 //!
+//! - **"B, not a member of O" / F1 is B's**: A, a member of O and not of F1,
+//!   is given no read access to R1.
+//! - **The copy records no fact of its own** (the specification: the copied
+//!   messages record none, the fork's `Created` fact covers them): right after
+//!   the fork, R1 has no `artifact` fact — no `Requested`, no `Attached`.
+//!
 //! Channels: the answers (4); the messages and the read accesses as members
-//! read them (2); a runner's context (2); the object store.
+//! read them (2); a runner's context (2); the object store; the fact log.
 
 mod common;
 
@@ -42,7 +54,7 @@ use common::flows::{
     ai, answer_attaching, command, create_thread, erase_confirmed, erasure_of, fork, fork_of,
     message_ids, messages, thread_confirmed, uuid_of,
 };
-use common::{PUSH_TIMEOUT, Q_CONTEXT_ARTIFACTS, TestContext, eventually, gql};
+use common::{PUSH_TIMEOUT, Q_CONTEXT_ARTIFACTS, TestContext, eventually, facts, gql};
 use contract_threads::{DeleteThread, fork_copy_id};
 use serde_json::json;
 
@@ -112,8 +124,8 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
         "{}",
         notes[0].1
     );
-    let mut copied = ids_held_by(&origin_views);
-    copied.insert(r);
+    let copied = ids_held_by(&origin_views);
+    assert!(copied.contains(&r), "R is among the objects M1 copies");
     assert_eq!(
         comparable(&f1_views[0]),
         as_copied(&origin_views[0], f1, &copied),
@@ -154,6 +166,15 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
         );
     }
 
+    // And R1, a copy, records no artifact fact of its own.
+    assert!(
+        facts::of(&ctx.pool, "artifact", r1).await.is_empty(),
+        "R1 has no fact of its own: {:?}",
+        facts::types(&facts::of(&ctx.pool, "artifact", r1).await)
+    );
+    // And A, a member of O and not of F1, is given no read access to R1.
+    assert_eq!(download_url(&ctx, &a.passport, f1, r1).await, None);
+
     // When B, not a member of O, asks for a read access to R1.
     let r1_url = download_url(&ctx, &b.passport, f1, r1)
         .await
@@ -173,9 +194,9 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
     )
     .await;
     thread_confirmed(&ctx, deleted, "deleting O").await;
-    // Then R is gone: no read access to it is given any more. A read access
-    // signed before the deletion is not asserted dead here: a fork still holds
-    // the same bytes, and such an access lives until it expires.
+    // Then R is gone: no new read access to it is given. (Known limit, see the
+    // header: the access signed before may serve until it expires, while a
+    // fork holds the same bytes — not asserted.)
     assert_eq!(download_url(&ctx, &a.passport, o, r).await, None);
     // And B still downloads R1, with digest D.
     let r1_again = download_url(&ctx, &b.passport, f1, r1)
@@ -189,8 +210,8 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
     let erased = command(&ctx, &erase).await;
     erase_confirmed(&ctx, erased, &erase, "erasing F1 from the copy of M1").await;
     assert!(message_ids(&ctx, &b.passport, f1).await.is_empty());
-    // Then R1 is gone.
-    // (as above: no read access is given; F2 still holds the same bytes).
+    // Then R1 is gone: no new read access to it is given. (The same known
+    // limit: F2 still holds the same bytes.)
     assert_eq!(download_url(&ctx, &b.passport, f1, r1).await, None);
     // And B still downloads F2's copy, with digest D.
     let r2_url = download_url(&ctx, &b.passport, f2, r2)
@@ -208,7 +229,8 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
     )
     .await;
     thread_confirmed(&ctx, deleted, "deleting F2").await;
-    // Then no bytes of R remain in the object storage.
+    // Then no bytes of R remain in the object storage: the access signed for
+    // F2's copy fetches nothing, and no object holds R's bytes.
     gone(&r2_url, "F2's copy's bytes are gone with F2").await;
     eventually("no bytes of R remain", PUSH_TIMEOUT, || async {
         objects_holding(&ctx, &r_file.bytes).await == 0

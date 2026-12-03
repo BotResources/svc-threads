@@ -47,17 +47,19 @@
 mod common;
 
 use std::collections::BTreeSet;
+
+use br_util_nats_fabric::Revision;
 use std::time::Duration;
 
 use common::content::text;
 use common::flows::{
     command, context, conversation_of, create_thread, erase_confirmed, erasure_of, fork,
-    fork_confirmed, fork_of, fork_refused, fork_view, message_ids, messages, say, sorted, turn_ids,
-    user_message, uuid_of,
+    fork_confirmed, fork_of, fork_refused, fork_view, message_ids, messages, say, sorted, store,
+    turn_ids, user_message, uuid_of,
 };
 use common::forked::ForkedEvents;
-use common::{QUIET_WINDOW, TestContext, facts, store as stored};
-use contract_threads::{FORK_MAX_MESSAGES, ForkThread, ReasonCode, fork_copy_id};
+use common::{PUSH_TIMEOUT, QUIET_WINDOW, TestContext, eventually, facts, store as stored};
+use contract_threads::{FORK_MAX_MESSAGES, ForkThread, MessageStatus, ReasonCode, fork_copy_id};
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -105,6 +107,7 @@ async fn refused_creating_nothing(
     let facts_before = facts::count(&ctx.pool).await;
     let snapshot = stored::snapshot(&ctx.pool).await;
     let held_before = fork_view(ctx, &reader.passport, fork).await;
+    let published_before = published(ctx, fork).await;
     let sent = command(ctx, &case.fork).await;
     let refused = fork_refused(ctx, sent, &case.fork, case.code, what).await;
     for (key, value) in &case.params {
@@ -125,10 +128,17 @@ async fn refused_creating_nothing(
         held_before,
         "{what}: the thread under that id is as it was"
     );
+    tokio::time::sleep(QUIET_WINDOW).await;
+    assert_eq!(
+        published(ctx, fork).await,
+        published_before,
+        "{what}: the members, resources and summary entries under that id are as they were"
+    );
     if held_before.is_null() {
-        assert!(
-            ctx.published_members(fork).await.is_none(),
-            "{what}: no members entry"
+        assert_eq!(
+            published_before,
+            [None, None, None],
+            "{what}: no members, resources nor summary entry"
         );
         assert!(
             facts::of(&ctx.pool, "thread", fork).await.is_empty(),
@@ -136,6 +146,22 @@ async fn refused_creating_nothing(
         );
     }
     sent
+}
+
+/// The revisions of `thread`'s members, resources and summary entries, each
+/// `None` when unpublished.
+async fn published(ctx: &TestContext, thread: Uuid) -> [Option<Revision>; 3] {
+    [
+        ctx.members_entry(thread)
+            .await
+            .map(|(_, revision)| revision),
+        ctx.resources_entry(thread)
+            .await
+            .map(|(_, revision)| revision),
+        ctx.summary_entry(thread)
+            .await
+            .map(|(_, revision)| revision),
+    ]
 }
 
 /// No `thread.forked` event, over the quiet window, caused by one of `sent`
@@ -181,7 +207,14 @@ async fn t45_a_refused_fork_names_its_code_and_creates_nothing() {
     ctx.retract(&g).await;
     let events = ForkedEvents::bind(&ctx.nats).await;
     let o = create_thread(&ctx, Some(&a), &[]).await;
-    let m1 = say(&ctx, o, &a, "first").await;
+    let m1_block = text("first");
+    let m1_block_id = m1_block.id().as_uuid();
+    let m1 = store(
+        &ctx,
+        user_message(o, a.id, vec![m1_block]),
+        MessageStatus::Completed,
+    )
+    .await;
     let m2 = say(&ctx, o, &a, "second").await;
     let m3 = say(&ctx, o, &a, "erased before any fork").await;
     let erase = erasure_of(o, m3, true, Some(a.id));
@@ -251,6 +284,11 @@ async fn t45_a_refused_fork_names_its_code_and_creates_nothing() {
             ReasonCode::MessageNotFound,
             "a message of O erased beforehand",
         ),
+        Refused::new(
+            with(&|fork| fork.message_id = m1_block_id),
+            ReasonCode::MessageNotFound,
+            "the id of M1's text block, which is no message",
+        ),
         // And, two faults at once, the earlier code in the offer's order.
         Refused::new(
             with(&|fork| {
@@ -267,6 +305,22 @@ async fn t45_a_refused_fork_names_its_code_and_creates_nothing() {
             }),
             ReasonCode::KeyReused,
             "O's id, and an origin that does not exist",
+        ),
+        Refused::new(
+            with(&|fork| {
+                fork.thread_id = o;
+                fork.title = Some(String::new());
+            }),
+            ReasonCode::KeyReused,
+            "O's id, and an empty title",
+        ),
+        Refused::new(
+            with(&|fork| {
+                fork.title = Some(String::new());
+                fork.owner_id = Some(never);
+            }),
+            ReasonCode::TitleEmpty,
+            "an empty title, and an unknown owner",
         ),
         Refused::new(
             with(&|fork| {
@@ -398,12 +452,45 @@ async fn t45_a_fork_copies_at_most_ten_thousand_messages() {
         fork_view(&ctx, &a.passport, too_large.thread_id).await,
         Value::Null
     );
-    assert!(ctx.published_members(too_large.thread_id).await.is_none());
+    assert_eq!(
+        published(&ctx, too_large.thread_id).await,
+        [None, None, None],
+        "no members, resources nor summary entry"
+    );
     no_forked_event(
         &events,
         &[refused],
         &[too_large.thread_id],
         "the fork too large",
+    )
+    .await;
+
+    // When L is forked at its last message, including it, with an owner
+    // unknown to the roster — two faults.
+    let never = Uuid::now_v7();
+    let unknown_owner = fork_of(l, last, true, Some(never), &[]);
+    let refused_owner = command(&ctx, &unknown_owner).await;
+    answered_within_bulk(&ctx, refused_owner, "an unknown owner, on L").await;
+    // Then it is refused USER_UNKNOWN, judged before the size, creating
+    // nothing.
+    let answer = fork_refused(
+        &ctx,
+        refused_owner,
+        &unknown_owner,
+        ReasonCode::UserUnknown,
+        "an unknown owner, and 10,001 messages",
+    )
+    .await;
+    assert_eq!(answer.params["user_ids"], json!([never]), "{answer:?}");
+    assert_eq!(
+        published(&ctx, unknown_owner.thread_id).await,
+        [None, None, None]
+    );
+    no_forked_event(
+        &events,
+        &[refused_owner],
+        &[unknown_owner.thread_id],
+        "an unknown owner, on L",
     )
     .await;
 
@@ -431,6 +518,20 @@ async fn t45_a_fork_copies_at_most_ten_thousand_messages() {
         "the fork of 10,000 messages",
     )
     .await;
+    // And (4) its thread.forked event names the 10,000 messages copied, in
+    // L's order.
+    eventually("the fork's event", PUSH_TIMEOUT, || async {
+        !events.naming(f).is_empty()
+    })
+    .await;
+    let named = events.naming(f);
+    assert_eq!(named.len(), 1, "one event for the fork");
+    assert_eq!(
+        named[0].payload.copied_message_ids,
+        l_ids[..FORK_MAX_MESSAGES].to_vec(),
+        "the origin's copied messages, in L's order"
+    );
+    assert!(!named[0].payload.including);
 
     events.stop().await;
     ctx.teardown().await;

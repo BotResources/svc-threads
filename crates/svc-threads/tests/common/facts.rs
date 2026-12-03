@@ -122,6 +122,23 @@ pub async fn assert_fork_created(
     );
 }
 
+/// The thread facts of `fork`, read before anything else changed it, are
+/// exactly those a creation records: `Created`, then `MembersAdded` when it
+/// has members (T01) — the copy records nothing more.
+pub async fn assert_fork_born(pool: &PgPool, fork: Uuid, has_members: bool, what: &str) {
+    let facts = of(pool, "thread", fork).await;
+    let expected: &[&str] = if has_members {
+        &["Created", "MembersAdded"]
+    } else {
+        &["Created"]
+    };
+    assert_eq!(
+        types(&facts),
+        expected,
+        "{what}: a fork records what a creation records"
+    );
+}
+
 /// No fact, of any object, carries `needle` anywhere in its payload: a
 /// message's text, a person's name.
 pub async fn assert_no_fact_carries(pool: &PgPool, needle: &str, what: &str) {

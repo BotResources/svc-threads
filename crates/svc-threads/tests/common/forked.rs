@@ -14,6 +14,9 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forked {
     pub event_id: Uuid,
+    /// The envelope's `event_type` and `version`.
+    pub event_type: String,
+    pub version: u8,
     pub causation_id: Option<Uuid>,
     pub payload: ThreadForked,
     /// The payload as published: an absent optional key is read here.
@@ -74,6 +77,8 @@ fn decode(bytes: &[u8]) -> Forked {
         .unwrap_or_else(|e| panic!("a thread.forked payload ({e}): {}", envelope.payload));
     Forked {
         event_id: envelope.event_id,
+        event_type: envelope.event_type.clone(),
+        version: envelope.version,
         causation_id: envelope.metadata.causation_id,
         payload,
         raw_payload: envelope.payload,

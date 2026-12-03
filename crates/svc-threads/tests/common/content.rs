@@ -262,6 +262,47 @@ pub fn mail_as(mail: Uuid, from: &Agent, source: Uuid, content: Vec<PlainBlock>)
     )
 }
 
+/// An agent's mail answering the entry `in_reply_to`, wherever that entry is.
+pub fn mail_replying(
+    from: &Agent,
+    source: Uuid,
+    in_reply_to: Uuid,
+    content: Vec<PlainBlock>,
+) -> TurnEntry {
+    TurnEntry::from(
+        AgentMail::new(
+            entry_id(),
+            from.id,
+            from.author(),
+            conversation_id(source),
+            content,
+        )
+        .expect("an agent's mail")
+        .with_in_reply_to(EntryId::from_uuid(in_reply_to).expect("an entry id is a UUIDv7")),
+    )
+}
+
+/// A request of `from`, from conversation `source`, made by the tool call
+/// `call`.
+pub fn request_from_call(
+    from: &Agent,
+    source: Uuid,
+    call: BlockId,
+    content: Vec<PlainBlock>,
+) -> TurnEntry {
+    TurnEntry::from(
+        AgentRequest::new(
+            entry_id(),
+            from.id,
+            from.author(),
+            conversation_id(source),
+            RequestOrigin::tool_call(call),
+            content,
+        )
+        .expect("an agent's request"),
+    )
+}
+
 /// A request of `from`, from conversation `source`.
 pub fn request(from: &Agent, source: Uuid, content: Vec<PlainBlock>) -> TurnEntry {
     TurnEntry::from(

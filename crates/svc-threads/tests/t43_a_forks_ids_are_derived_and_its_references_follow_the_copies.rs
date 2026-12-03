@@ -32,8 +32,21 @@
 //! - **"Changes nothing"**: the store and the fact log as they were, F's
 //!   messages as they were, and no `thread.forked` event for the command.
 //! - **"An id held by a copy"**: the copy of M1's id, and — each alone — the
-//!   copy of the id of M1's text block (every id is used once in a thread,
-//!   T28).
+//!   copy of the id of M1's text block, of K, of the citation and of the
+//!   THREAD_REFERENCE annotation (every id is used once in a thread, T28).
+//!
+//! The second test is beyond the gesture, from the specification ("whatever
+//! refers to one of them inside the copy refers to its copy … an id of
+//! anything outside the copied messages is kept"): references that cross
+//! messages. M2, an input turn, holds a compaction of a1 covering M1's
+//! closing response, a mail answering M1's first response, a mail answering an entry outside
+//! the thread, and a request made by M1's tool call K. In the fork, the three
+//! inner references name the copies, the outside one is kept, and a runner's
+//! agent context of the fork for a1 is the library's projection of the copied
+//! turns — the same projection as O's, every copied id replaced. All four
+//! entries are built with the pinned library (`AgentMail::with_in_reply_to`,
+//! `RequestOrigin::tool_call`, `Compaction`) and stored through
+//! `message.store`.
 //!
 //! Channels: the answers (4); the messages as a member reads them (2); a
 //! runner's agent context (2); the store, the fact log and the `thread.forked`
@@ -42,10 +55,14 @@
 mod common;
 
 use common::content::{
-    after, ai_turn, annotations_of, call, cited, closed, complete_entry, entries_of, job_reference,
-    model_response, reply, result_of, results, text, text_as, thread_reference, to_json,
+    after, ai_turn, annotations_of, block_id, call, calling, cited, closed, complete_entry,
+    entries_of, job_reference, model_response, opaque, reply, result_of, results, text, text_as,
+    thread_reference, to_json, warning,
 };
-use common::copies::{assert_copies, copies_of, ids_held_by};
+use common::content::{
+    compaction, conversation_id, input_turn, mail_replying, request_from_call, said,
+};
+use common::copies::{assert_copies, copies_of, ids_held_by, remapped};
 use common::flows::{
     ai, command, context, create_thread, erase_confirmed, erasure_of, fork, fork_of, fork_refused,
     message_ids, message_refused, messages, projected_of, store, user_message, uuid_of,
@@ -53,8 +70,11 @@ use common::flows::{
 };
 use common::forked::ForkedEvents;
 use common::{QUIET_WINDOW, TestContext, facts, store as stored};
-use contract_threads::llm::{ResponseEnding, Turn, TurnEntry};
-use contract_threads::{MessageStatus, ReasonCode, fork_copy_id};
+use contract_threads::llm::{
+    BlockId, Citation, CitationId, CitationSource, ContentBlock, Conversation, Perspective,
+    RequestOrigin, ResponseEnding, RuntimeToolCall, TextBlock, ToolName, Turn, TurnEntry,
+};
+use contract_threads::{MessageStatus, PlacedAnnotation, ReasonCode, fork_copy_id};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -268,8 +288,11 @@ async fn t43_a_forks_ids_are_derived_from_its_own_and_its_references_follow_the_
     tokio::time::sleep(QUIET_WINDOW).await;
     assert!(forked.caused_by(again).is_empty(), "no thread.forked event");
 
-    // When a message is stored in F under the id of M1's copy; and, alone,
-    // with a block under the id of the copy of M1's text block.
+    // When a message is stored in F under the id of M1's copy; and, each
+    // alone, holding a block under the id of the copy of M1's text block, a
+    // tool call under the id of K's copy, a citation under the id of the
+    // citation's copy, an annotation under the id of the THREAD_REFERENCE's
+    // copy.
     let mut under_copy = user_message(f, a.id, vec![text("once more")]);
     under_copy.message_id = fork_copy_id(f, m1);
     let reusing_block = user_message(
@@ -277,9 +300,61 @@ async fn t43_a_forks_ids_are_derived_from_its_own_and_its_references_follow_the_
         a.id,
         vec![text_as(fork_copy_id(f, m1_block_id), "once more")],
     );
+    let ai_message_of = |entries: Vec<TurnEntry>, annotations: Vec<PlacedAnnotation>| {
+        let message = Uuid::now_v7();
+        let turn = Turn::from(ai_turn(message, &analyst, closed(entries)));
+        whole_message(f, message, &analyst, &turn, annotations)
+    };
+    let k_again = RuntimeToolCall::new(
+        BlockId::from_uuid(fork_copy_id(f, k_id)).expect("a UUIDv7"),
+        ToolName::new("search").expect("a tool name"),
+        opaque(&json!({ "q": "again" })),
+    )
+    .expect("a runtime tool call");
+    let reusing_call = ai_message_of(
+        [
+            vec![
+                calling(&[&k_again]),
+                results(vec![result_of(&k_again, "again", false)]),
+            ],
+            reply("Again."),
+        ]
+        .concat(),
+        Vec::new(),
+    );
+    let cited_again = ContentBlock::from(
+        TextBlock::new(block_id(), "Cited again")
+            .expect("a text")
+            .with_citations(vec![Citation::new(
+                CitationId::from_uuid(fork_copy_id(f, citation)).expect("a UUIDv7"),
+                CitationSource::new("https://example.org/q3").expect("a citation source"),
+            )])
+            .expect("one citation"),
+    );
+    let reusing_citation = ai_message_of(
+        vec![common::content::response(
+            vec![cited_again],
+            ResponseEnding::finished(),
+            None,
+        )],
+        Vec::new(),
+    );
+    let noted = reply("Noted again.");
+    let mut note_again = warning("NOTE", "once more");
+    note_again.id = fork_copy_id(f, x_note.id);
+    let reusing_note = ai_message_of(noted.clone(), vec![after(&noted[0], note_again)]);
     for (refused, what) in [
         (under_copy, "a message under the id of a copy"),
         (reusing_block, "a block under the id of a copied block"),
+        (reusing_call, "a tool call under the id of K's copy"),
+        (
+            reusing_citation,
+            "a citation under the id of a copied citation",
+        ),
+        (
+            reusing_note,
+            "an annotation under the id of a copied annotation",
+        ),
     ] {
         let facts_before = facts::count(&ctx.pool).await;
         let sent = command(&ctx, &refused).await;
@@ -306,5 +381,161 @@ async fn t43_a_forks_ids_are_derived_from_its_own_and_its_references_follow_the_
     assert_eq!(messages(&ctx, &a.passport, f).await, f_views);
 
     forked.stop().await;
+    ctx.teardown().await;
+}
+
+/// The library's turn `turn` as copied into `fork`: every id of `copied`
+/// replaced by its copy's.
+fn copied_turn(turn: &Turn, fork: Uuid, copied: &std::collections::BTreeSet<Uuid>) -> Turn {
+    serde_json::from_value(remapped(&to_json(turn), fork, copied))
+        .expect("a copied turn is one the library loads")
+}
+
+#[tokio::test]
+#[ignore = "real-infra e2e: needs Postgres (E2E_PG_ADMIN_URL), nats-server, the nats CLI and minio on PATH"]
+async fn t43_references_across_messages_follow_the_copies_and_outside_ones_are_kept() {
+    // Given O, owned by A; agents a1 and a2; a runner; a conversation and an
+    // entry outside O.
+    let ctx = TestContext::setup().await;
+    let a = ctx.enrol("ada").await;
+    let o = create_thread(&ctx, Some(&a), &[]).await;
+    let (analyst, critic) = (ai("a1", "Analyst"), ai("a2", "Critic"));
+    let runner = ctx.service_account(true);
+    let (elsewhere, outside_entry) = (Uuid::now_v7(), Uuid::now_v7());
+    // And M1, a1's turn: a response calling K, K's result, a closing answer.
+    let k = call("search", json!({ "q": "q3" }));
+    let response = TurnEntry::from(model_response(
+        vec![said("Looking it up"), k.clone().into()],
+        ResponseEnding::tool_use(),
+        None,
+    ));
+    let answered = results(vec![result_of(&k, "three rows", false)]);
+    let done = reply("Done.");
+    let done_id = done[0].id();
+    let m1 = Uuid::now_v7();
+    let m1_turn = Turn::from(ai_turn(
+        m1,
+        &analyst,
+        closed([vec![response.clone(), answered], done].concat()),
+    ));
+    store(
+        &ctx,
+        whole_message(o, m1, &analyst, &m1_turn, Vec::new()),
+        MessageStatus::Completed,
+    )
+    .await;
+    // And M2, an input turn holding a compaction of a1 covering M1's closing
+    // response (the library refuses a cut between K and its result), a mail
+    // of a2 answering M1's first response, a mail of a2 answering an entry
+    // outside O, and a request of a2 made by K.
+    let response_id = response.id().as_uuid();
+    let m2 = Uuid::now_v7();
+    let m2_turn = Turn::from(input_turn(
+        m2,
+        vec![
+            compaction(&analyst, done_id, "a1 looked the figures up"),
+            mail_replying(
+                &critic,
+                elsewhere,
+                response_id,
+                vec![text("About your search")],
+            ),
+            mail_replying(
+                &critic,
+                elsewhere,
+                outside_entry,
+                vec![text("About something else")],
+            ),
+            request_from_call(&critic, elsewhere, k.id(), vec![text("Run it once more")]),
+        ],
+    ));
+    store(
+        &ctx,
+        whole_message(o, m2, &analyst, &m2_turn, Vec::new()),
+        MessageStatus::Completed,
+    )
+    .await;
+    let origin_views = messages(&ctx, &a.passport, o).await;
+    assert_eq!(ids(&origin_views), vec![m1, m2]);
+    // And a1's context of O is the library's projection of those two turns.
+    let o_conversation =
+        Conversation::from_parts(conversation_id(o), vec![m1_turn.clone(), m2_turn.clone()])
+            .expect("O is a conversation the library accepts");
+    assert_eq!(
+        projected_of(&context(&ctx, &runner.passport, o, Some(&analyst)).await),
+        Perspective::of(analyst.id).project(&o_conversation),
+        "a1's context of O"
+    );
+
+    // When the harness forks O at M2, including it, as F.
+    let f = fork(&ctx, fork_of(o, m2, true, Some(a.id), &[])).await;
+
+    // Then (2) F's copies read as their origins, every copied id replaced.
+    let f_views = messages(&ctx, &a.passport, f).await;
+    assert_eq!(
+        ids(&f_views),
+        vec![fork_copy_id(f, m1), fork_copy_id(f, m2)]
+    );
+    assert_copies(&f_views, &origin_views, f, "F, at M2 included");
+    // And, in M2's copy, the compaction covers the copy of M1's closing
+    // response, the first mail answers the copy of M1's first response, the
+    // request names the copy of K as its origin —
+    // and the mail answering an entry outside O still names that entry.
+    let entries: Vec<TurnEntry> = entries_of(&f_views[1]).iter().map(complete_entry).collect();
+    let response_copy = fork_copy_id(f, response_id);
+    match &entries[..] {
+        [
+            TurnEntry::Compaction(checkpoint),
+            TurnEntry::AgentMail(inside),
+            TurnEntry::AgentMail(outside),
+            TurnEntry::AgentRequest(requested),
+        ] => {
+            assert_eq!(
+                checkpoint.covers_up_to().as_uuid(),
+                fork_copy_id(f, done_id.as_uuid())
+            );
+            assert_eq!(
+                inside.in_reply_to().map(|id| id.as_uuid()),
+                Some(response_copy)
+            );
+            assert_eq!(
+                outside.in_reply_to().map(|id| id.as_uuid()),
+                Some(outside_entry),
+                "a reference outside the copied messages is kept"
+            );
+            assert_eq!(
+                to_json(requested.origin()),
+                to_json(&RequestOrigin::tool_call(
+                    BlockId::from_uuid(fork_copy_id(f, k.id().as_uuid())).expect("a UUIDv7")
+                )),
+            );
+            assert_eq!(
+                requested.source_conversation(),
+                conversation_id(elsewhere),
+                "an outside conversation is kept"
+            );
+        }
+        other => panic!("M2's copy holds the four incoming entries: {other:?}"),
+    }
+
+    // When a runner reads F's context for a1.
+    let read = projected_of(&context(&ctx, &runner.passport, f, Some(&analyst)).await);
+    // Then the library loads it, and it is the projection for a1 of the
+    // copied turns.
+    let copied = ids_held_by(&origin_views);
+    let f_conversation = Conversation::from_parts(
+        conversation_id(f),
+        vec![
+            copied_turn(&m1_turn, f, &copied),
+            copied_turn(&m2_turn, f, &copied),
+        ],
+    )
+    .expect("the copied turns are a conversation the library accepts");
+    assert_eq!(
+        read,
+        Perspective::of(analyst.id).project(&f_conversation),
+        "a1's context of F"
+    );
+
     ctx.teardown().await;
 }

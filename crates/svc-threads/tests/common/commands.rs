@@ -76,6 +76,21 @@ impl Answers {
         self.for_command(command_id).remove(0)
     }
 
+    /// The envelope of every answer to `command_id`, as the bus carried it:
+    /// its `event_type` and its `version`.
+    pub fn envelopes_for(&self, command_id: Uuid) -> Vec<(String, u8)> {
+        self.capture
+            .for_correlation(command_id)
+            .into_iter()
+            .map(|captured| {
+                let envelope: IntegrationEvent<serde_json::Value> =
+                    serde_json::from_slice(&captured.payload)
+                        .expect("an answer in the integration envelope");
+                (envelope.event_type, envelope.version)
+            })
+            .collect()
+    }
+
     /// How many of `commands` have been answered, read in one pass over the
     /// capture: a scenario that sends thousands of commands awaits their
     /// answers together.
