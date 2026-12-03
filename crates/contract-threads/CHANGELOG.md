@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD tags a version only once its heading
 exists.
 
+## 0.11.0 - 2026-12-03
+
+The published language of Threads 0.14 (registry patch 0.14.0): a thread is
+forked from one of its messages.
+
+### Added
+
+- `ForkThread` (`integration.cmd.threads.thread.fork.v1`): a new thread holding
+  a copy of an origin thread up to a named message, that message included or
+  not, with its own owner and members. Answered by `thread.confirmed` or
+  `thread.refused`.
+- `ThreadForked` (`integration.evt.threads.thread.forked.v1`): one per confirmed
+  fork, naming the fork, its origin, its owner and the origin's messages that
+  were copied, in order.
+- `fork_copy_id(fork_thread_id, origin_id)`: the id of a copy, derived, so that
+  a consumer computes it without asking Threads. `FORK_MAX_MESSAGES` (10,000).
+- `ReasonCode::ForkTooLarge` (`FORK_TOO_LARGE`). The enum is closed: a consumer
+  of `thread.refused` built on an earlier version cannot decode it.
+
 ## 0.10.1 - 2026-12-02
 
 The published language of Threads 0.13.1 (registry patch 0.13.1). A re-pin on

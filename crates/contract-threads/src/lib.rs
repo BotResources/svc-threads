@@ -2,6 +2,7 @@ pub mod annotation;
 pub mod chunk;
 pub mod coords;
 pub mod event;
+pub mod fork;
 pub mod invalid;
 pub mod library;
 pub mod members;
@@ -27,8 +28,9 @@ pub use chunk::{
 pub use coords::{SERVICE, ThreadsCommand};
 pub use event::{
     MessageCommandConfirmed, MessageCommandRefused, ThreadCommandConfirmed, ThreadCommandRefused,
-    ThreadsEvent,
+    ThreadForked, ThreadsEvent,
 };
+pub use fork::{FORK_MAX_MESSAGES, fork_copy_id};
 pub use invalid::MessageInvalidError;
 pub use library::LibraryJson;
 pub use members::{MEMBERS_MANIFEST_KEY, MEMBERS_PREFIX, MEMBERS_VERSION, PublishedThreadMembers};
@@ -44,7 +46,7 @@ pub use resources::{
 pub use status::{ClosingStatus, MessageStatus, ThreadStatus};
 pub use summary::{PublishedThreadSummary, SUMMARY_MANIFEST_KEY, SUMMARY_PREFIX, SUMMARY_VERSION};
 pub use thread::{
-    AddMembers, AddResourceIds, CloseThread, CreateThread, DeleteThread, RemoveMembers,
+    AddMembers, AddResourceIds, CloseThread, CreateThread, DeleteThread, ForkThread, RemoveMembers,
     RemoveResourceIds, ReopenThread, ResolveThread, SetTitle,
 };
 pub use value::{SealDigest, SealDigestError, ThreadTitle, ThreadTitleError, TitleTooLong};
