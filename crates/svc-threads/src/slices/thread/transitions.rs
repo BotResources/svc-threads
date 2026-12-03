@@ -16,7 +16,7 @@ use serde::Serialize;
 use service_engine::error::EngineError;
 use uuid::Uuid;
 
-use super::state::{Member, ThreadChange, ThreadOrigin, ThreadState};
+use super::state::{ForkOrigin, Member, ThreadChange, ThreadOrigin, ThreadState};
 use crate::command::Refusal;
 use crate::facts::{Fact, FactMeta};
 use crate::literal::literal_enum;
@@ -68,6 +68,9 @@ struct CreatedFact<'a> {
     parent_thread_id: Option<Uuid>,
     origin_block_id: Option<Uuid>,
     resources: &'a BTreeMap<String, Vec<String>>,
+    /// A fork's origin and copy; absent from a creation's fact.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    forked: Option<ForkedFact>,
 }
 
 #[derive(Serialize)]
@@ -142,9 +145,9 @@ pub fn create(
     if exists {
         return Ok(Err(Refusal::new(ReasonCode::KeyReused)));
     }
-    let title = match command.title.clone().map(ThreadTitle::parse).transpose() {
+    let title = match new_title(command.title.as_deref()) {
         Ok(title) => title,
-        Err(error) => return Ok(Err(title_refused(error))),
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let origin = match (command.parent_thread_id, command.origin_block_id) {
         (Some(thread_id), Some(block_id)) => Some(ThreadOrigin {
@@ -158,22 +161,10 @@ pub fn create(
                 .with("origin_block_id", block)));
         }
     };
-    let mut users: Vec<Uuid> = Vec::new();
-    for user in command.owner_id.iter().chain(command.user_ids.iter()) {
-        if !users.contains(user) {
-            users.push(*user);
-        }
-    }
-    let unknown: Vec<Uuid> = users
-        .iter()
-        .copied()
-        .filter(|user| !in_roster.contains(user))
-        .collect();
-    if !unknown.is_empty() {
-        return Ok(Err(
-            Refusal::new(ReasonCode::UserUnknown).with("user_ids", unknown)
-        ));
-    }
+    let users = match new_members(command.owner_id, &command.user_ids, in_roster) {
+        Ok(users) => users,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     match parent {
         ParentLookup::NotNamed => {}
         ParentLookup::Missing => {
@@ -201,18 +192,110 @@ pub fn create(
             Refusal::new(ReasonCode::ResourceKeyInvalid).with("key", blank)
         ));
     }
+    born(
+        NewThread {
+            id: command.thread_id,
+            owner_id: command.owner_id,
+            title,
+            origin,
+            fork: None,
+            users,
+            resources,
+        },
+        None,
+        meta,
+        now,
+    )
+    .map(Ok)
+}
 
+/// The title a new thread is born with, a creation's or a fork's: none, or 1
+/// to 200 characters.
+pub fn new_title(raw: Option<&str>) -> Result<Option<ThreadTitle>, Refusal> {
+    raw.map(ThreadTitle::parse)
+        .transpose()
+        .map_err(title_refused)
+}
+
+/// The members of a new thread, a creation's or a fork's: the owner first,
+/// then the users, each once. `USER_UNKNOWN` names, in that order, those the
+/// roster copy does not have in the roster.
+pub fn new_members(
+    owner: Option<Uuid>,
+    users: &[Uuid],
+    in_roster: &BTreeSet<Uuid>,
+) -> Result<Vec<Uuid>, Refusal> {
+    let mut members: Vec<Uuid> = Vec::new();
+    for user in owner.iter().chain(users.iter()) {
+        if !members.contains(user) {
+            members.push(*user);
+        }
+    }
+    let unknown: Vec<Uuid> = members
+        .iter()
+        .copied()
+        .filter(|user| !in_roster.contains(user))
+        .collect();
+    if unknown.is_empty() {
+        Ok(members)
+    } else {
+        Err(Refusal::new(ReasonCode::UserUnknown).with("user_ids", unknown))
+    }
+}
+
+/// A new thread, judged: what it is born with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewThread {
+    pub id: Uuid,
+    pub owner_id: Option<Uuid>,
+    pub title: Option<ThreadTitle>,
+    pub origin: Option<ThreadOrigin>,
+    pub fork: Option<ForkOrigin>,
+    /// The owner first, then the members, each once.
+    pub users: Vec<Uuid>,
+    /// Each key's ids, every key non-empty.
+    pub resources: BTreeMap<String, Vec<String>>,
+}
+
+/// What a fork's `Created` fact says of the copy, beside its origin: whether
+/// the named message was copied, and how many messages were. Never content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ForkCopied {
+    pub including: bool,
+    pub copied_messages: usize,
+}
+
+#[derive(Serialize)]
+struct ForkedFact {
+    forked_from_thread_id: Uuid,
+    forked_from_message_id: Uuid,
+    #[serde(flatten)]
+    copied: ForkCopied,
+}
+
+/// A thread born `OPEN`, not resolved, at version 1, its owner a member,
+/// recording `Created` — with, for a fork, its origin and what was copied
+/// (`copied`, given for a fork and only for a fork) — then `MembersAdded` when
+/// it has members.
+pub fn born(
+    new: NewThread,
+    copied: Option<ForkCopied>,
+    meta: &FactMeta,
+    now: DateTime<Utc>,
+) -> Result<ThreadState, EngineError> {
     let mut thread = ThreadState {
-        id: command.thread_id,
-        owner_id: command.owner_id,
-        title,
-        origin,
+        id: new.id,
+        owner_id: new.owner_id,
+        title: new.title,
+        origin: new.origin,
+        fork: new.fork,
         status: ThreadStatus::Open,
         resolution: None,
         created_at: now,
         last_activity_at: now,
         version: 1,
-        members: users
+        members: new
+            .users
             .iter()
             .map(|user| {
                 (
@@ -224,28 +307,44 @@ pub fn create(
                 )
             })
             .collect(),
-        resources,
+        resources: new.resources,
         read_marks: BTreeMap::new(),
         pending: Vec::new(),
+    };
+    let forked = match (new.fork, copied) {
+        (Some(fork), Some(copied)) => Some(ForkedFact {
+            forked_from_thread_id: fork.thread_id,
+            forked_from_message_id: fork.message_id,
+            copied,
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(EngineError::Service(
+                "a fork is born with its origin and its copy, together".into(),
+            ));
+        }
     };
     let created = CreatedFact {
         owner_id: thread.owner_id,
         title: thread.title.as_ref().map(ThreadTitle::as_str),
-        parent_thread_id: origin.map(|origin| origin.thread_id),
-        origin_block_id: origin.map(|origin| origin.block_id),
+        parent_thread_id: thread.origin.map(|origin| origin.thread_id),
+        origin_block_id: thread.origin.map(|origin| origin.block_id),
         resources: &thread.resources,
+        forked,
     };
     let created = Fact::new(CREATED, &created, meta)?;
     thread.pending.push(ThreadChange::Recorded(created));
-    if !users.is_empty() {
+    if !new.users.is_empty() {
         record(
             &mut thread,
             MEMBERS_ADDED,
-            &MembersFact { user_ids: &users },
+            &MembersFact {
+                user_ids: &new.users,
+            },
             meta,
         )?;
     }
-    Ok(Ok(thread))
+    Ok(thread)
 }
 
 fn dedup(ids: &[String]) -> Vec<String> {

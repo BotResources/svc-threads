@@ -1,5 +1,5 @@
 //! The thread roots of the human surface: the caller's threads, the children of
-//! a thread, one thread, the caller's read mark, and the live list. Every root
+//! a thread, the forks of a thread, one thread, the caller's read mark, and the live list. Every root
 //! asks the human admission first, so a caller Threads does not admit is
 //! refused with its code before any read; a thread the caller is not a member
 //! of is `null`, exactly as one that does not exist.
@@ -67,6 +67,31 @@ impl ThreadQuery {
         // A children page is a set of keys (see `ThreadsView::populate`).
         children.sort_by_key(|child| (child.created_at, child.id));
         Ok(children)
+    }
+
+    /// One page of the forks of a thread that the caller is a member of, the
+    /// oldest first (creation, then id); `after` names the last fork of the
+    /// previous page. A fork the caller is not a member of is left out; the
+    /// list still works once the origin is deleted, and is empty for a thread
+    /// that does not exist or has no fork the caller sees. An `after` that is
+    /// not one of these forks gives an empty page.
+    async fn threads_forks(
+        &self,
+        ctx: &Context<'_>,
+        thread_id: Uuid,
+        size: WindowSize,
+        after: Option<Uuid>,
+    ) -> Result<Vec<ThreadView>> {
+        access::human_surface(ctx.data::<ThreadsPrincipal>()?).require()?;
+        let mut forks = Query::<ThreadsPrincipal>::new(ctx)?
+            .fetch_view_window::<ThreadsView>(&ThreadsWindow::forks(
+                thread_id,
+                Page::new(after, size),
+            ))
+            .await?;
+        // A forks page is a set of keys (see `ThreadsView::populate`).
+        forks.sort_by_key(|fork| (fork.created_at, fork.id));
+        Ok(forks)
     }
 
     /// One thread, or `null` when the caller is not a member of it — exactly as

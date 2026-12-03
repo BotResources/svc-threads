@@ -65,6 +65,17 @@ pub struct ThreadOrigin {
     pub block_id: Uuid,
 }
 
+/// The thread a fork was copied from and the message it was taken at. Set
+/// together at the fork's creation, never changed; no foreign key — they may
+/// lead nowhere once the origin is deleted or that message erased. Not the
+/// [`ThreadOrigin`] of a child thread: a thread may have either, neither or
+/// both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkOrigin {
+    pub thread_id: Uuid,
+    pub message_id: Uuid,
+}
+
 /// The resolution of a thread whose discussion is settled: who resolved it and
 /// when. Set together by a resolution, cleared together by a reopening. It is
 /// not a status — a resolved thread is still `OPEN`.
@@ -118,7 +129,10 @@ pub struct ThreadState {
     pub id: Uuid,
     pub owner_id: Option<Uuid>,
     pub title: Option<ThreadTitle>,
+    /// A child thread's parent and origin block.
     pub origin: Option<ThreadOrigin>,
+    /// A fork's origin thread and message.
+    pub fork: Option<ForkOrigin>,
     pub status: ThreadStatus,
     /// Set while the thread is resolved: it then accepts no new message, edit
     /// or deletion.
@@ -176,6 +190,7 @@ pub(crate) mod tests {
             owner_id: members.first().copied(),
             title: None,
             origin: None,
+            fork: None,
             status: ThreadStatus::Open,
             resolution: None,
             created_at: now,

@@ -49,6 +49,7 @@ mod tests {
         for root in [
             "threadsThreads(",
             "threadsChildThreads(",
+            "threadsForks(",
             "threadsThread(",
             "threadsMessages(",
             "threadsArtifactDownload(",
@@ -93,6 +94,24 @@ mod tests {
             !sdl.contains("threadsChildThreadsDeltas("),
             "the children of a thread are a query only:\n{sdl}"
         );
+    }
+
+    /// The forks of a thread are read like its children: the same view, by
+    /// pages after a given fork, a query only. A thread view names its fork
+    /// origin.
+    #[test]
+    fn the_forks_of_a_thread_are_a_page_of_thread_views_after_a_fork() {
+        let sdl = sdl();
+        assert!(
+            sdl.contains("threadsForks(threadId: UUID!, size: Int!, after: UUID): [ThreadView!]!"),
+            "threadsForks takes a thread, a size and an optional fork:\n{sdl}"
+        );
+        assert!(
+            !sdl.contains("threadsForksDeltas("),
+            "the forks of a thread are a query only:\n{sdl}"
+        );
+        assert!(sdl.contains("\tforkedFromThreadId: UUID\n"), "{sdl}");
+        assert!(sdl.contains("\tforkedFromMessageId: UUID\n"), "{sdl}");
     }
 
     /// A runner reads the whole list, or the list up to the message it names;
