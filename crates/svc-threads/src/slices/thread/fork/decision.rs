@@ -8,6 +8,10 @@
 //! `FORK_TOO_LARGE`. The origin's status and resolution are not judged: any
 //! thread is forked.
 //!
+//! The decision asks for what it has not been given yet, in that order — the
+//! roster, then the origin's list up to the named message — so the reaction
+//! reads nothing an earlier refusal makes useless.
+//!
 //! One guard stays with the transaction, after this decision: a copy id
 //! already held is refused `KEY_REUSED`. It needs the ids the copied messages
 //! hold, read only for a fork this decision let be born.
@@ -15,39 +19,25 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use contract_threads::{FORK_MAX_MESSAGES, ForkThread, MessageStatus, ReasonCode};
+use contract_threads::{FORK_MAX_MESSAGES, ForkThread, ReasonCode};
 use service_engine::error::EngineError;
 use uuid::Uuid;
 
 use crate::command::{Refusal, minted};
 use crate::facts::FactMeta;
+use crate::slices::message::store::Head;
 use crate::slices::thread::state::{ForkOrigin, ThreadState};
 use crate::slices::thread::transitions::{self, ForkCopied, NewThread};
 
-/// The origin's list from its first message to the named one, in list order
-/// (`created_at`, then id), the named one last. Read under the origin's lock.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Head {
-    /// `(id, status)` of every message up to the named one, included.
-    pub to_named: Vec<(Uuid, MessageStatus)>,
-}
-
-impl Head {
-    /// The messages a fork copies, in list order: those before the named one,
-    /// and the named one when `including` — except a message still
-    /// `STREAMING`, whose content is not stored yet.
-    pub fn copied(&self, including: bool) -> Vec<Uuid> {
-        let end = if including {
-            self.to_named.len()
-        } else {
-            self.to_named.len().saturating_sub(1)
-        };
-        self.to_named[..end]
-            .iter()
-            .filter(|(_, status)| *status != MessageStatus::Streaming)
-            .map(|(id, _)| *id)
-            .collect()
-    }
+/// What the decision needs read before it can judge further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needed {
+    /// Of the owner and members named, those the roster copy has in the
+    /// roster.
+    Roster,
+    /// The origin's list up to the named message, bounded at
+    /// [`FORK_MAX_MESSAGES`] + 1 messages to copy.
+    Head,
 }
 
 /// A fork the decision let be born: the new thread, its facts pending, and
@@ -58,50 +48,68 @@ pub struct Forked {
     pub copied: Vec<Uuid>,
 }
 
+/// The verdict on a fork, as far as what was read lets it go.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Judged {
+    Refused(Refusal),
+    Needs(Needed),
+    Born(Forked),
+}
+
 /// `thread.fork`. `exists` says whether the fork's id is already held;
-/// `in_roster` holds, of the owner and members named, those the roster copy
-/// has in the roster; `origin` is the origin thread, if it exists; `head` its
-/// list up to the named message, if the origin holds that message. The fork
-/// is born `OPEN`, not resolved, without parent, holding the origin's
-/// resources.
+/// `origin` is the origin thread, if it exists. `in_roster`, once read, holds
+/// the owner and members named that the roster copy has in the roster;
+/// `head`, once read, is the origin's list up to the named message — `None`
+/// inside when the origin holds no such message. The fork is born `OPEN`, not
+/// resolved, without parent, holding the origin's resources.
 pub fn fork(
     command: &ForkThread,
     exists: bool,
-    in_roster: &BTreeSet<Uuid>,
+    in_roster: Option<&BTreeSet<Uuid>>,
     origin: Option<&ThreadState>,
-    head: Option<&Head>,
+    head: Option<Option<&Head>>,
     meta: &FactMeta,
     now: DateTime<Utc>,
-) -> Result<Result<Forked, Refusal>, EngineError> {
+) -> Result<Judged, EngineError> {
     if let Err(refusal) = minted("thread_id", command.thread_id) {
-        return Ok(Err(refusal));
+        return Ok(Judged::Refused(refusal));
     }
     if exists {
-        return Ok(Err(Refusal::new(ReasonCode::KeyReused)));
+        return Ok(Judged::Refused(Refusal::new(ReasonCode::KeyReused)));
     }
     let title = match transitions::new_title(command.title.as_deref()) {
         Ok(title) => title,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refusal) => return Ok(Judged::Refused(refusal)),
+    };
+    let Some(in_roster) = in_roster else {
+        return Ok(Judged::Needs(Needed::Roster));
     };
     let users = match transitions::new_members(command.owner_id, &command.user_ids, in_roster) {
         Ok(users) => users,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refusal) => return Ok(Judged::Refused(refusal)),
     };
     let Some(origin) = origin else {
-        return Ok(Err(Refusal::new(ReasonCode::ThreadNotFound)
-            .with("origin_thread_id", command.origin_thread_id)));
-    };
-    let Some(head) = head else {
-        return Ok(Err(
-            Refusal::new(ReasonCode::MessageNotFound).with("message_id", command.message_id)
+        return Ok(Judged::Refused(
+            Refusal::new(ReasonCode::ThreadNotFound)
+                .with("origin_thread_id", command.origin_thread_id),
         ));
     };
-    let copied = head.copied(command.including);
-    if copied.len() > FORK_MAX_MESSAGES {
-        return Ok(Err(Refusal::new(ReasonCode::ForkTooLarge)
-            .with("max_messages", FORK_MAX_MESSAGES)
-            .with("messages", copied.len())));
+    let Some(head) = head else {
+        return Ok(Judged::Needs(Needed::Head));
+    };
+    let Some(head) = head else {
+        return Ok(Judged::Refused(
+            Refusal::new(ReasonCode::MessageNotFound).with("message_id", command.message_id),
+        ));
+    };
+    if head.messages.len() > FORK_MAX_MESSAGES {
+        return Ok(Judged::Refused(
+            Refusal::new(ReasonCode::ForkTooLarge)
+                .with("max_messages", FORK_MAX_MESSAGES)
+                .with("messages", head.messages.len()),
+        ));
     }
+    let copied = head.messages.clone();
     let thread = transitions::born(
         NewThread {
             id: command.thread_id,
@@ -122,7 +130,7 @@ pub fn fork(
         meta,
         now,
     )?;
-    Ok(Ok(Forked { thread, copied }))
+    Ok(Judged::Born(Forked { thread, copied }))
 }
 
 #[cfg(test)]
@@ -159,29 +167,38 @@ mod tests {
         }
     }
 
-    fn head(messages: &[(Uuid, MessageStatus)]) -> Head {
+    fn head(messages: usize) -> Head {
         Head {
-            to_named: messages.to_vec(),
+            messages: (0..messages).map(|_| Uuid::now_v7()).collect(),
         }
     }
 
+    /// The decision with everything read: the roster, and the head (`None`
+    /// inside for a message the origin does not hold).
     fn decide(
         command: &ForkThread,
         exists: bool,
         in_roster: &[Uuid],
         origin: Option<&ThreadState>,
         head: Option<&Head>,
-    ) -> Result<Forked, Refusal> {
+    ) -> Judged {
         fork(
             command,
             exists,
-            &in_roster.iter().copied().collect(),
+            Some(&in_roster.iter().copied().collect()),
             origin,
-            head,
+            Some(head),
             &meta(),
             Utc::now(),
         )
         .unwrap()
+    }
+
+    fn refused(judged: Judged) -> Refusal {
+        match judged {
+            Judged::Refused(refusal) => refusal,
+            other => panic!("not refused: {other:?}"),
+        }
     }
 
     #[test]
@@ -189,14 +206,12 @@ mod tests {
         let owner = Uuid::now_v7();
         let origin = thread_with(&[owner]);
         let named = Uuid::now_v7();
-        let found = head(&[(named, MessageStatus::Completed)]);
+        let found = head(1);
         let mut all_wrong = command(origin.id, named, owner);
         all_wrong.thread_id = Uuid::new_v4();
         all_wrong.title = Some(String::new());
         let code = |command: &ForkThread, exists, roster: &[Uuid], origin, head| {
-            decide(command, exists, roster, origin, head)
-                .unwrap_err()
-                .code
+            refused(decide(command, exists, roster, origin, head)).code
         };
         assert_eq!(
             code(&all_wrong, true, &[], None, None),
@@ -229,7 +244,53 @@ mod tests {
             code(&all_wrong, false, &[owner], Some(&origin), None),
             ReasonCode::MessageNotFound
         );
-        assert!(decide(&all_wrong, false, &[owner], Some(&origin), Some(&found)).is_ok());
+        assert!(matches!(
+            decide(&all_wrong, false, &[owner], Some(&origin), Some(&found)),
+            Judged::Born(_)
+        ));
+    }
+
+    /// What an earlier refusal makes useless is never asked for: the roster
+    /// after a refusal of the fork's own id or title, the origin's list after
+    /// an unknown user or a missing origin.
+    #[test]
+    fn the_decision_asks_for_the_roster_then_the_head_only_when_it_needs_them() {
+        let owner = Uuid::now_v7();
+        let origin = thread_with(&[owner]);
+        let mut command = command(origin.id, Uuid::now_v7(), owner);
+        let unread = |command: &ForkThread, exists, roster: Option<&BTreeSet<Uuid>>, origin| {
+            fork(command, exists, roster, origin, None, &meta(), Utc::now()).unwrap()
+        };
+        assert_eq!(
+            refused(unread(&command, true, None, Some(&origin))).code,
+            ReasonCode::KeyReused
+        );
+        assert_eq!(
+            unread(&command, false, None, Some(&origin)),
+            Judged::Needs(Needed::Roster)
+        );
+        let nobody = BTreeSet::new();
+        assert_eq!(
+            refused(unread(&command, false, Some(&nobody), Some(&origin))).code,
+            ReasonCode::UserUnknown,
+            "the head is not asked for"
+        );
+        let roster: BTreeSet<Uuid> = [owner].into_iter().collect();
+        assert_eq!(
+            refused(unread(&command, false, Some(&roster), None)).code,
+            ReasonCode::ThreadNotFound,
+            "no origin, no head"
+        );
+        assert_eq!(
+            unread(&command, false, Some(&roster), Some(&origin)),
+            Judged::Needs(Needed::Head)
+        );
+        command.title = Some(String::new());
+        assert_eq!(
+            refused(unread(&command, false, None, Some(&origin))).code,
+            ReasonCode::TitleEmpty,
+            "the roster is not asked for"
+        );
     }
 
     #[test]
@@ -239,64 +300,50 @@ mod tests {
         let named = Uuid::now_v7();
         let mut command = command(origin.id, named, owner);
         command.user_ids = vec![member, owner, member];
-        let refused = decide(&command, false, &[owner], None, None).unwrap_err();
-        assert_eq!(refused.params["user_ids"], serde_json::json!([member]));
-        let refused = decide(&command, false, &[owner, member], None, None).unwrap_err();
+        let refusal = refused(decide(&command, false, &[owner], None, None));
+        assert_eq!(refusal.params["user_ids"], serde_json::json!([member]));
+        let refusal = refused(decide(&command, false, &[owner, member], None, None));
         assert_eq!(
-            refused.params["origin_thread_id"],
+            refusal.params["origin_thread_id"],
             serde_json::json!(origin.id)
         );
-        let refused = decide(&command, false, &[owner, member], Some(&origin), None).unwrap_err();
-        assert_eq!(refused.params["message_id"], serde_json::json!(named));
+        let refusal = refused(decide(
+            &command,
+            false,
+            &[owner, member],
+            Some(&origin),
+            None,
+        ));
+        assert_eq!(refusal.params["message_id"], serde_json::json!(named));
     }
 
+    /// The head is read bounded at one past the most a fork copies: one more
+    /// is enough to refuse, and is what the refusal counts.
     #[test]
-    fn a_fork_copies_up_to_the_named_message_included_or_not_and_never_a_streaming_one() {
-        let (a, b, c, named) = (
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-        );
-        let list = head(&[
-            (a, MessageStatus::Completed),
-            (b, MessageStatus::Streaming),
-            (c, MessageStatus::Cancelled),
-            (named, MessageStatus::Failed),
-        ]);
-        assert_eq!(list.copied(true), [a, c, named]);
-        assert_eq!(list.copied(false), [a, c]);
-        let streaming = head(&[
-            (a, MessageStatus::Completed),
-            (named, MessageStatus::Streaming),
-        ]);
-        assert_eq!(streaming.copied(true), [a], "the named one streams");
-        let first = head(&[(named, MessageStatus::Completed)]);
-        assert!(first.copied(false).is_empty(), "nothing before the first");
-    }
-
-    #[test]
-    fn more_than_the_most_a_fork_copies_is_too_large_and_streaming_messages_do_not_count() {
+    fn more_than_the_most_a_fork_copies_is_too_large() {
         let owner = Uuid::now_v7();
         let origin = thread_with(&[owner]);
-        let mut list: Vec<(Uuid, MessageStatus)> = (0..FORK_MAX_MESSAGES)
-            .map(|_| (Uuid::now_v7(), MessageStatus::Completed))
-            .collect();
-        list.push((Uuid::now_v7(), MessageStatus::Streaming));
-        let named = Uuid::now_v7();
-        list.push((named, MessageStatus::Completed));
-        let list = head(&list);
-        let mut command = command(origin.id, named, owner);
-        command.including = false;
-        assert!(
-            decide(&command, false, &[owner], Some(&origin), Some(&list)).is_ok(),
-            "exactly the most, the streaming one left out"
-        );
-        command.including = true;
-        let refused = decide(&command, false, &[owner], Some(&origin), Some(&list)).unwrap_err();
-        assert_eq!(refused.code, ReasonCode::ForkTooLarge);
+        let command = command(origin.id, Uuid::now_v7(), owner);
+        assert!(matches!(
+            decide(
+                &command,
+                false,
+                &[owner],
+                Some(&origin),
+                Some(&head(FORK_MAX_MESSAGES))
+            ),
+            Judged::Born(_)
+        ));
+        let refusal = refused(decide(
+            &command,
+            false,
+            &[owner],
+            Some(&origin),
+            Some(&head(FORK_MAX_MESSAGES + 1)),
+        ));
+        assert_eq!(refusal.code, ReasonCode::ForkTooLarge);
         assert_eq!(
-            serde_json::Value::Object(refused.params),
+            serde_json::Value::Object(refusal.params),
             serde_json::json!({ "max_messages": FORK_MAX_MESSAGES, "messages": FORK_MAX_MESSAGES + 1 })
         );
     }
@@ -318,29 +365,26 @@ mod tests {
             .resources
             .insert("kms".into(), vec!["doc-1".into(), "doc-2".into()]);
         let named = Uuid::now_v7();
-        let before = Uuid::now_v7();
-        let list = head(&[
-            (before, MessageStatus::Completed),
-            (named, MessageStatus::Completed),
-        ]);
+        let list = head(1);
         let mut command = command(origin.id, named, owner);
         command.user_ids = vec![member];
         command.title = Some("A fork".into());
         command.including = false;
         let at = Utc::now();
-        let forked = fork(
+        let Judged::Born(forked) = fork(
             &command,
             false,
-            &[owner, member].into_iter().collect(),
+            Some(&[owner, member].into_iter().collect()),
             Some(&origin),
-            Some(&list),
+            Some(Some(&list)),
             &meta(),
             at,
         )
-        .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("the fork is born");
+        };
         let thread = &forked.thread;
-        assert_eq!(forked.copied, [before]);
+        assert_eq!(forked.copied, list.messages);
         assert_eq!(thread.id, command.thread_id);
         assert_eq!(thread.status, ThreadStatus::Open);
         assert_eq!(thread.resolution, None);

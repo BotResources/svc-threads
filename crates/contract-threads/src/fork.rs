@@ -14,10 +14,11 @@ pub const FORK_MAX_MESSAGES: usize = 10_000;
 /// The id, in the fork `fork_thread_id`, of the copy of the origin object
 /// `origin_id`.
 ///
-/// A UUIDv7 that keeps the origin id's 48-bit timestamp, so that copies sort
-/// as their origins do, and takes its random bits from
-/// `SHA-256("fork" ‖ fork_thread_id ‖ origin_id)`, version and variant bits
-/// set.
+/// A UUIDv7 that keeps the origin id's 48-bit millisecond timestamp and takes
+/// its other bits from `SHA-256("fork" ‖ fork_thread_id ‖ origin_id)`,
+/// version and variant bits set. Copies of ids minted in different
+/// milliseconds sort as those ids do; within one millisecond their order is
+/// the hash's, not their origins'.
 pub fn fork_copy_id(fork_thread_id: Uuid, origin_id: Uuid) -> Uuid {
     let mut hasher = Sha256::new();
     hasher.update(b"fork");

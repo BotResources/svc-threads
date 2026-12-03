@@ -40,7 +40,7 @@ pub mod store;
 
 use std::collections::HashMap;
 
-use contract_threads::{ForkThread, ReasonCode, ThreadForked};
+use contract_threads::{FORK_MAX_MESSAGES, ForkThread, ReasonCode, ThreadForked};
 use futures_util::future::BoxFuture;
 use service_engine::error::EngineError;
 use service_engine::persistence::Persistence;
@@ -48,7 +48,7 @@ use service_engine::pipeline::Reaction;
 use uuid::Uuid;
 
 use self::copy::Remap;
-use self::decision::Forked;
+use self::decision::{Forked, Judged, Needed};
 use super::ThreadCause;
 use super::state::{Thread, ThreadState};
 use crate::command::{Call, Inbound, Refusal, answer_thread, publish};
@@ -98,27 +98,44 @@ async fn fork_thread(
         .chain(command.user_ids.iter())
         .copied()
         .collect();
-    let in_roster = directory::in_roster(cx.connection(), &named).await?;
-    let head = match &origin {
-        Some(origin) => store::head_to(cx.connection(), origin.id, command.message_id).await?,
-        None => None,
-    };
-    let Forked { thread, copied } = match decision::fork(
-        command,
-        exists,
-        &in_roster,
-        origin.as_ref(),
-        head.as_ref(),
-        &call.meta,
-        call.meta.occurred_at,
-    )? {
-        Ok(forked) => forked,
-        Err(refusal) => return Ok(Err(refusal)),
+    // The decision asks for the roster, then the origin's list, only once no
+    // earlier refusal applies; the list is read bounded at one past the most
+    // a fork copies, enough to refuse a larger one.
+    let mut in_roster = None;
+    let mut head = None;
+    let Forked { thread, copied } = loop {
+        match decision::fork(
+            command,
+            exists,
+            in_roster.as_ref(),
+            origin.as_ref(),
+            head.as_ref().map(Option::as_ref),
+            &call.meta,
+            call.meta.occurred_at,
+        )? {
+            Judged::Refused(refusal) => return Ok(Err(refusal)),
+            Judged::Born(forked) => break forked,
+            Judged::Needs(Needed::Roster) => {
+                in_roster = Some(directory::in_roster(cx.connection(), &named).await?);
+            }
+            Judged::Needs(Needed::Head) => {
+                head = Some(
+                    message_store::head_to(
+                        cx.connection(),
+                        command.origin_thread_id,
+                        command.message_id,
+                        command.including,
+                        FORK_MAX_MESSAGES + 1,
+                    )
+                    .await?,
+                );
+            }
+        }
     };
     let origin_id = command.origin_thread_id;
 
     let artifacts = artifact::store::attached_to(cx.connection(), origin_id, &copied).await?;
-    let mut held = store::ids_held_by(cx.connection(), &copied).await?;
+    let mut held = message_store::ids_held_by(cx.connection(), &copied).await?;
     held.extend(artifacts.iter().map(|artifact| artifact.id));
     let remap = Remap::new(thread.id, held);
     // A copy id is derived from the fork's id, which no one held a moment ago:
@@ -130,6 +147,7 @@ async fn fork_thread(
     }
 
     cx.create(&thread).await?;
+    let mut previous = None;
     for batch in copied.chunks(COPY_BATCH) {
         let mut loaded: HashMap<Uuid, MessageState> =
             MessageStore::read_many(cx.connection(), batch)
@@ -147,6 +165,8 @@ async fn fork_thread(
                 remap.message(&origin)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut copies = copies;
+        previous = copy::keep_list_order(&mut copies, previous)?;
         let rows: Vec<&MessageState> = copies.iter().collect();
         message_store::insert_rows(cx.connection(), &rows).await?;
         let contents: Vec<(Uuid, &_)> =

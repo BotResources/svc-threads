@@ -683,6 +683,74 @@ pub async fn tail_from(
     }))
 }
 
+/// The messages a fork copies from a thread's list: those stored before a
+/// named message, and the named one when asked, in list order, without a
+/// message still `STREAMING` (its content is not stored yet). Read bounded:
+/// at most the limit asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub messages: Vec<Uuid>,
+}
+
+/// One statement: the head of `thread`'s list up to `message`, the named one
+/// included when `including`, at most `limit` messages — `None` when the
+/// thread holds no such message (an erased one included). On
+/// `message_thread_created_idx`, the scan stops at `limit`.
+pub async fn head_to(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    message: Uuid,
+    including: bool,
+    limit: usize,
+) -> Result<Option<Head>, EngineError> {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(&format!(
+        "WITH named AS ( \
+             SELECT created_at, id FROM {TABLE} WHERE id = $2 AND thread_id = $1 \
+         ) \
+         SELECT n.id, h.id FROM named n \
+         LEFT JOIN LATERAL ( \
+             SELECT m.id, m.created_at FROM {TABLE} m \
+             WHERE m.thread_id = $1 \
+               AND (m.created_at, m.id) <= (n.created_at, n.id) \
+               AND ($3 OR m.id <> n.id) \
+               AND m.status <> $4 \
+             ORDER BY m.created_at, m.id LIMIT $5 \
+         ) h ON true \
+         ORDER BY h.created_at, h.id"
+    ))
+    .bind(thread)
+    .bind(message)
+    .bind(including)
+    .bind(MessageStatus::Streaming.as_str())
+    .bind(limit)
+    .fetch_all(conn)
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Head {
+        messages: rows.into_iter().filter_map(|(_, id)| id).collect(),
+    }))
+}
+
+/// Every id `messages` hold — their own, their entries', blocks', citations'
+/// and annotations' — as the store registers them. One statement.
+pub async fn ids_held_by(
+    conn: &mut PgConnection,
+    messages: &[Uuid],
+) -> Result<Vec<Uuid>, EngineError> {
+    if messages.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(
+        sqlx::query_scalar("SELECT id FROM threads.message_identity WHERE message_id = ANY($1)")
+            .bind(messages)
+            .fetch_all(conn)
+            .await?,
+    )
+}
+
 /// Deletes erased messages, after reserving every id they held (their own,
 /// their entries', blocks' and annotations') in [`ERASED_IDENTITY_TABLE`], so
 /// that none is used again in the thread. Their entries, blocks, annotations,

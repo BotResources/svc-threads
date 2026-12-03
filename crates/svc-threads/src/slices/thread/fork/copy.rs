@@ -24,6 +24,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use chrono::{DateTime, TimeDelta, Utc};
+
 use contract_threads::fork_copy_id;
 use contract_threads::llm::{
     BlockId, BlockRecord, ContentBlockKind, EntryId, EntryRecord, Error, OpaqueJson, TurnEntryKind,
@@ -38,6 +40,7 @@ use crate::fault::corrupt;
 use crate::slices::artifact::state::{ArtifactState, ArtifactStatus};
 use crate::slices::message::content::Content;
 use crate::slices::message::state::MessageState;
+use crate::slices::message::store::observed_at_of;
 
 /// The ids of a fork's copies: an origin id among the copied ones takes its
 /// derived copy id, any other id is kept.
@@ -262,6 +265,33 @@ impl Remap {
     }
 }
 
+/// Keeps a fork's list in its origin's order. A copy keeps its origin's
+/// `created_at`, and a list is ordered by `created_at`, then id; a copy's id
+/// keeps only the millisecond of its origin's, so two origin messages stored
+/// under one `created_at` (possible for messages stored before 0.12, or
+/// imported) could swap in the fork. A copy dated no later than the copy
+/// before it, in `copies` or the last of an earlier batch (`previous`), is
+/// dated one microsecond after it instead, and a user message's turn takes
+/// that date as its observed time, as a stored user message's does. Returns
+/// the date of the last copy.
+pub fn keep_list_order(
+    copies: &mut [MessageState],
+    mut previous: Option<DateTime<Utc>>,
+) -> Result<Option<DateTime<Utc>>, EngineError> {
+    for copy in copies {
+        if let Some(before) = previous
+            && copy.created_at <= before
+        {
+            copy.created_at = before + TimeDelta::microseconds(1);
+            if copy.author_user().is_some() {
+                copy.observed_at = Some(observed_at_of(copy.created_at)?);
+            }
+        }
+        previous = Some(copy.created_at);
+    }
+    Ok(previous)
+}
+
 fn json_of(payload: &OpaqueJson) -> Result<Value, Error> {
     payload.deserialize_into()
 }
@@ -272,6 +302,7 @@ fn opaque_of(value: Value) -> Result<OpaqueJson, Error> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::SubsecRound;
     use contract_threads::llm::{
         AITurn, AgentId, AgentMail, Author, BlockId, Citation, CitationId, CitationSource,
         ClosureReason, Compaction, ContentBlock, ConversationId, EntryId, HumanId, HumanMessage,
@@ -837,5 +868,212 @@ mod tests {
         assert_eq!(remap.copies(), expected);
         let outside = v7();
         assert_eq!(remap.id(outside), outside);
+    }
+
+    fn content_of(blocks: Vec<BlockRecord>) -> Content {
+        Content {
+            entries: Vec::new(),
+            blocks,
+            annotations: Vec::new(),
+        }
+    }
+
+    fn turn_of(id: Uuid) -> TurnId {
+        TurnId::from_uuid(id).unwrap()
+    }
+
+    #[test]
+    fn a_request_from_a_tool_call_names_the_calls_copy_and_one_from_a_request_keeps_it() {
+        use contract_threads::llm::{AgentRequest, RequestId, RequestOrigin};
+
+        let origin = origin();
+        let fork = v7();
+        let request_id = v7();
+        let entry = |origin: RequestOrigin| {
+            AgentRequest::new(
+                EntryId::from_uuid(v7()).unwrap(),
+                AgentId::from_uuid(v7()).unwrap(),
+                Author::new("Lead").unwrap(),
+                ConversationId::from_uuid(v7()).unwrap(),
+                origin,
+                vec![PlainBlock::try_from(ContentBlock::Text(text(v7(), "look"))).unwrap()],
+            )
+            .unwrap()
+        };
+        let turn: Turn = InputTurn::new(
+            TurnId::from_uuid(v7()).unwrap(),
+            vec![
+                TurnEntry::from(entry(RequestOrigin::tool_call(
+                    BlockId::from_uuid(origin.call).unwrap(),
+                )))
+                .try_into()
+                .unwrap(),
+                TurnEntry::from(entry(RequestOrigin::request(
+                    RequestId::from_uuid(request_id).unwrap(),
+                )))
+                .try_into()
+                .unwrap(),
+            ],
+        )
+        .unwrap()
+        .into();
+        let content = Content::of_turn(&turn, Vec::new()).unwrap();
+        let copy = origin
+            .remap(fork)
+            .content(turn_of(fork_copy_id(fork, v7())), &content)
+            .unwrap();
+        let payloads: Vec<serde_json::Value> = copy
+            .entries
+            .iter()
+            .map(|entry| serde_json::to_value(entry.payload()).unwrap())
+            .collect();
+        assert_eq!(
+            payloads[0]["origin"],
+            serde_json::json!({ "type": "tool_call", "block": fork_copy_id(fork, origin.call) })
+        );
+        assert_eq!(
+            payloads[1]["origin"],
+            serde_json::json!({ "type": "request", "id": request_id }),
+            "a request id is outside the copy"
+        );
+    }
+
+    #[test]
+    fn a_provider_tool_result_answers_its_calls_copy() {
+        let fork = v7();
+        let (entry, call, result) = (v7(), v7(), v7());
+        let record = |id: Uuid, kind| {
+            BlockRecord::new(
+                BlockId::from_uuid(id).unwrap(),
+                EntryId::from_uuid(entry).unwrap(),
+                kind,
+                contract_threads::llm::RepresentationState::Complete,
+                OpaqueJson::from_serialize(&serde_json::json!({})).unwrap(),
+            )
+        };
+        let content = content_of(vec![
+            record(call, ContentBlockKind::ProviderToolCall),
+            record(result, ContentBlockKind::ProviderToolResult)
+                .with_call(BlockId::from_uuid(call).unwrap()),
+        ]);
+        let copy = Remap::new(fork, [entry, call, result])
+            .content(turn_of(fork_copy_id(fork, v7())), &content)
+            .unwrap();
+        assert_eq!(
+            copy.blocks[1].call().map(|call| call.as_uuid()),
+            Some(fork_copy_id(fork, call))
+        );
+        assert_eq!(copy.blocks[1].id().as_uuid(), fork_copy_id(fork, result));
+    }
+
+    #[test]
+    fn the_citations_of_an_interrupted_text_block_follow_their_copies() {
+        let fork = v7();
+        let (entry, block, citation) = (v7(), v7(), v7());
+        let content = content_of(vec![BlockRecord::new(
+            BlockId::from_uuid(block).unwrap(),
+            EntryId::from_uuid(entry).unwrap(),
+            ContentBlockKind::Text,
+            contract_threads::llm::RepresentationState::Interrupted,
+            OpaqueJson::from_serialize(&serde_json::json!({
+                "text": "it is th",
+                "citations": [{ "id": citation, "source": "kb:1" }],
+            }))
+            .unwrap(),
+        )]);
+        let copy = Remap::new(fork, [entry, block, citation])
+            .content(turn_of(fork_copy_id(fork, v7())), &content)
+            .unwrap();
+        assert_eq!(
+            copy.blocks[0].state(),
+            contract_threads::llm::RepresentationState::Interrupted
+        );
+        assert_eq!(
+            crate::slices::message::content::citation_ids(&copy.blocks[0]),
+            [fork_copy_id(fork, citation)]
+        );
+        assert_eq!(
+            serde_json::to_value(copy.blocks[0].payload()).unwrap()["text"],
+            "it is th"
+        );
+    }
+
+    /// A message still `STREAMING` is not copied, so nothing it holds is among
+    /// the copied ids: a later message's reference into it is kept.
+    #[test]
+    fn a_reference_into_a_skipped_streaming_message_is_kept() {
+        let origin = origin();
+        let fork = v7();
+        let streaming_entry = v7();
+        let mail = AgentMail::new(
+            EntryId::from_uuid(v7()).unwrap(),
+            AgentId::from_uuid(v7()).unwrap(),
+            Author::new("Critic").unwrap(),
+            ConversationId::from_uuid(v7()).unwrap(),
+            vec![PlainBlock::try_from(ContentBlock::Text(text(v7(), "about that"))).unwrap()],
+        )
+        .unwrap()
+        .with_in_reply_to(EntryId::from_uuid(streaming_entry).unwrap());
+        let later: Turn = InputTurn::new(
+            TurnId::from_uuid(v7()).unwrap(),
+            vec![TurnEntry::from(mail).try_into().unwrap()],
+        )
+        .unwrap()
+        .into();
+        let content = Content::of_turn(&later, Vec::new()).unwrap();
+        let mut held: Vec<Uuid> = content.identities();
+        held.push(origin.question.id);
+        let copy = Remap::new(fork, held)
+            .content(turn_of(fork_copy_id(fork, v7())), &content)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(copy.entries[0].payload()).unwrap()["in_reply_to"],
+            serde_json::json!(streaming_entry)
+        );
+    }
+
+    #[test]
+    fn copies_stored_under_one_date_keep_their_origins_order() {
+        use chrono::{TimeDelta, Utc};
+
+        use crate::slices::message::store::observed_at_of;
+
+        let origin = origin();
+        let at = Utc::now().trunc_subsecs(6);
+        let user_copy = |at| {
+            let mut copy = origin.question.clone();
+            copy.created_at = at;
+            copy.observed_at = Some(observed_at_of(at).unwrap());
+            copy
+        };
+        let mut ai = origin.answer.clone();
+        ai.created_at = at;
+        ai.observed_at = None;
+        let later = at + TimeDelta::milliseconds(5);
+        let mut copies = vec![user_copy(at), user_copy(at), ai, user_copy(later)];
+        let last = keep_list_order(&mut copies, None).unwrap();
+        let micro = TimeDelta::microseconds(1);
+        let dates: Vec<_> = copies.iter().map(|copy| copy.created_at).collect();
+        assert_eq!(dates, [at, at + micro, at + micro * 2, later]);
+        assert_eq!(
+            copies[1].observed_at,
+            Some(observed_at_of(at + micro).unwrap()),
+            "a user message's turn is observed when it is dated"
+        );
+        assert_eq!(copies[2].observed_at, None, "an AI turn keeps its own");
+        assert_eq!(
+            copies[3].observed_at,
+            Some(observed_at_of(later).unwrap()),
+            "a copy dated after the one before keeps everything"
+        );
+        assert_eq!(last, Some(later));
+
+        let mut next_batch = vec![user_copy(later)];
+        keep_list_order(&mut next_batch, last).unwrap();
+        assert_eq!(
+            next_batch[0].created_at,
+            later + micro,
+            "the order holds across batches"
+        );
     }
 }

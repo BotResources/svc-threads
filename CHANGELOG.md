@@ -35,11 +35,14 @@ messages. `contract-threads` moves to 0.11.0 (`ForkThread`, `ThreadForked`,
   an agent request's tool-call origin follow their copies; a thread, a Job,
   another conversation, a request, a task, and an entry outside the copy keep
   their ids. The copies' ids are held like any message's: none is used again.
+  A copy keeps its origin's `created_at`, except that two origin messages
+  stored under one date keep their order in the fork: the later copy is dated
+  one microsecond after the earlier (a user message's turn observed then).
 - Refusals, in order: `ID_NOT_UUIDV7`, `KEY_REUSED`, `TITLE_EMPTY`,
   `TITLE_TOO_LONG`, `USER_UNKNOWN`, `THREAD_NOT_FOUND` (the origin),
   `MESSAGE_NOT_FOUND` (not a message of the origin, an erased one included),
-  `FORK_TOO_LARGE` (more than 10,000 messages to copy; `max_messages`,
-  `messages`). A copy id some writer already holds is refused `KEY_REUSED`
+  `FORK_TOO_LARGE` (more than 10,000 messages to copy; `max_messages`, and
+  `messages`, counted up to 10,001: the origin's list is read no further). A copy id some writer already holds is refused `KEY_REUSED`
   (`ids`). A refusal creates nothing.
 - Event `thread.forked` (`integration.evt.threads.thread.forked.v1`), one per
   confirmed fork, staged with its `thread.confirmed` in the fork's transaction
@@ -64,7 +67,8 @@ messages. `contract-threads` moves to 0.11.0 (`ForkThread`, `ThreadForked`,
 - An artifact copied into a fork shares the bytes of the artifact it copies.
   Removing either never removes the other's bytes: an artifact whose blob
   another artifact holds releases nothing to the engine, and the purge after
-  a removal deletes the bytes once no artifact holds them.
+  a removal deletes the bytes once no artifact holds them, releasing them to
+  the engine first so that its reaper deletes them should the purge fail.
 - Messages, their content and their held ids, and artifacts, are inserted
   with one statement per table whatever their number.
 
