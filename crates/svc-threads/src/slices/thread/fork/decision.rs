@@ -7,6 +7,10 @@
 //! origin), `MESSAGE_NOT_FOUND` (not a message of the origin), then
 //! `FORK_TOO_LARGE`. The origin's status and resolution are not judged: any
 //! thread is forked.
+//!
+//! One guard stays with the transaction, after this decision: a copy id
+//! already held is refused `KEY_REUSED`. It needs the ids the copied messages
+//! hold, read only for a fork this decision let be born.
 
 use std::collections::BTreeSet;
 
