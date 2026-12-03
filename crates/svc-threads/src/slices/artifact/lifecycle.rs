@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use service_engine::blobs::{Sha256Digest, UploadExpectation};
 use service_engine::gate::Reason;
 use service_engine::inbound::{ReactionCoordinates, ReactionMessage};
+use service_engine::persistence::Persistence;
 use service_engine::pipeline::{Mutation, MutationInput, OneShot, Ops, Reaction};
 use service_engine::{BlobReader, BlobRef, PersistenceExt, UploadUrl};
 use uuid::Uuid;
@@ -282,9 +283,14 @@ pub async fn attach(
 
 // ── removing ────────────────────────────────────────────────────────────────
 
-/// Deletes an artifact through the pipeline, so that the engine releases its
-/// bytes in the same transaction; records its `Removed` fact when it has a
-/// reason of its own (a thread's `Deleted` fact covers the thread's).
+/// Deletes an artifact, recording its `Removed` fact when it has a reason of
+/// its own (a thread's `Deleted` fact covers the thread's). An artifact that
+/// holds its bytes alone is deleted through the pipeline, so that the engine
+/// releases them in the same transaction. One whose bytes another artifact
+/// holds (a fork's copy, or its origin) has its row deleted through its store:
+/// the engine's release would orphan bytes still held, and its reaper deletes
+/// an orphaned blob whoever holds it. The purge scheduled after the commit
+/// deletes them once no artifact holds them (see [`super::store`]).
 async fn remove(
     ops: &mut Ops<'_>,
     artifact: &ArtifactState,
@@ -301,7 +307,11 @@ async fn remove(
         )
         .await?;
     }
-    ops.delete(artifact).await?;
+    if artifact.blob_shared {
+        ArtifactStore::delete(ops.connection(), &artifact.id).await?;
+    } else {
+        ops.delete(artifact).await?;
+    }
     Ok(())
 }
 
@@ -368,29 +378,58 @@ fn purge_after_commit(ops: &mut Ops<'_>, artifacts: &[ArtifactState]) -> Result<
 
 /// Purges released bytes. A reference some artifact still holds is never
 /// purged, so a forged or repeated message changes nothing.
+///
+/// Every reference found unheld is also released to the engine (its blob
+/// marked orphaned) in this reaction's transaction. Two removals of the last
+/// two holders of shared bytes, each under its own thread's lock, may both
+/// have read the other as a holder and deleted their row without a release:
+/// this release is then the only orphan mark the bytes get, and the engine's
+/// reaper deletes them past the orphan window even if the purge below fails.
+/// A failed purge is therefore logged, not retried: the release commits.
+/// Releasing a blob no artifact lists is legal in the engine — an update of
+/// its row, none for a reference already purged.
 pub fn bytes_released<'r>(
     cx: &'r mut Reaction<'r>,
     message: BytesReleased,
 ) -> BoxFuture<'r, Result<(), Fault>> {
-    Box::pin(async move { purge_unheld(cx.connection(), &message.blob_refs).await })
+    Box::pin(async move {
+        let released = unheld(cx.connection(), &message.blob_refs).await?;
+        for reference in &released {
+            cx.release_blob(*reference)?;
+        }
+        if let Err(fault) = reader()?.purge_references(&released).await {
+            tracing::warn!(
+                references = released.len(),
+                error = %fault,
+                "released bytes could not be purged now; the engine's reaper deletes them \
+                 past the orphan window"
+            );
+        }
+        Ok(())
+    })
 }
 
 /// Purges the bytes behind `blob_refs` that no artifact holds, through the
 /// engine's blob reader (object and blob row). Purging a reference already
 /// purged changes nothing.
 pub async fn purge_unheld(conn: &mut sqlx::PgConnection, blob_refs: &[Uuid]) -> Result<(), Fault> {
+    let released = unheld(conn, blob_refs).await?;
+    reader()?.purge_references(&released).await?;
+    Ok(())
+}
+
+/// The references among `blob_refs` that no artifact holds.
+async fn unheld(conn: &mut sqlx::PgConnection, blob_refs: &[Uuid]) -> Result<Vec<BlobRef>, Fault> {
     let held: Vec<Uuid> =
         sqlx::query_scalar("SELECT blob_ref FROM threads.artifact WHERE blob_ref = ANY($1)")
             .bind(blob_refs)
             .fetch_all(conn)
             .await?;
-    let released: Vec<BlobRef> = blob_refs
+    Ok(blob_refs
         .iter()
         .filter(|reference| !held.contains(reference))
         .map(|reference| BlobRef(*reference))
-        .collect();
-    reader()?.purge_references(&released).await?;
-    Ok(())
+        .collect())
 }
 
 /// The artifact itself, unlocked: its thread, for a reaction that must lock the

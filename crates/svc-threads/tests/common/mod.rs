@@ -24,13 +24,15 @@
 //!    ([`TestContext::published_members`], [`TestContext::summary_entry`],
 //!    [`TestContext::resources_entry`]), the commands Threads itself puts
 //!    on the bus ([`TestContext::commands_not_sent_by_the_scenario`]), the
-//!    object store ([`artifacts`]) and the fact log
-//!    `threads.fact` ([`facts`], read with `SELECT` on the app role).
+//!    `thread.forked` events ([`forked`]), the object store ([`artifacts`])
+//!    and the fact log `threads.fact` ([`facts`], read with `SELECT` on the
+//!    app role).
 //!
 //! [`content`] builds the conversation a scenario stores, through the
 //! contract's and the library's own types; [`flows`] are the gestures every
 //! scenario repeats (a thread created and confirmed, a message stored and
-//! confirmed), each asserting its one answer.
+//! confirmed), each asserting its one answer; [`copies`] is the oracle of what
+//! a fork's copy of a message must read as.
 //!
 //! The deployment is the unit, not the process: a context can stop its pod and
 //! boot it again on the same database and bus ([`TestContext::stop`] /
@@ -55,9 +57,11 @@ pub mod catalog;
 pub mod commands;
 pub mod constants;
 pub mod content;
+pub mod copies;
 pub mod facts;
 pub mod feed;
 pub mod flows;
+pub mod forked;
 pub mod gql;
 pub mod identity;
 pub mod infra;

@@ -66,6 +66,9 @@ wire_enum! {
         /// v1 and v2, which named a parent): nothing is stored, send the
         /// current version.
         CommandVersionRetired => "COMMAND_VERSION_RETIRED",
+        /// A fork that would copy more messages than Threads copies at once
+        /// (`max_messages`, `messages`).
+        ForkTooLarge => "FORK_TOO_LARGE",
     }
 }
 
@@ -114,6 +117,7 @@ mod tests {
             "ORIGIN_BLOCK_REQUIRED",
             "RESOURCE_KEY_INVALID",
             "COMMAND_VERSION_RETIRED",
+            "FORK_TOO_LARGE",
         ] {
             assert!(ReasonCode::parse(named).is_ok(), "{named}");
         }

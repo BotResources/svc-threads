@@ -86,34 +86,7 @@ impl Persistence for MessageStore {
         changes: &'a [MessageChange],
     ) -> BoxFuture<'a, Result<(), EngineError>> {
         Box::pin(async move {
-            let (user, agent, name) = match &message.author {
-                MessageAuthor::User { user_id, .. } => (Some(*user_id), None, None),
-                MessageAuthor::Agent { agent, name } => {
-                    (None, Some(agent.as_uuid()), Some(name.as_str()))
-                }
-            };
-            sqlx::query(&format!(
-                "INSERT INTO {TABLE} (id, thread_id, author_user_id, author_agent_id, \
-                     author_ai_name, job_id, status, deleted, created_at, version, \
-                     content_schema, turn_kind, observed_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"
-            ))
-            .bind(message.id)
-            .bind(message.thread_id)
-            .bind(user)
-            .bind(agent)
-            .bind(name)
-            .bind(message.job_id)
-            .bind(message.status.as_str())
-            .bind(message.deleted)
-            .bind(message.created_at)
-            .bind(message.version)
-            .bind(CONTENT_SCHEMA)
-            .bind(message.turn_kind.as_str())
-            .bind(message.observed_at.as_ref().map(ObservedAt::as_str))
-            .execute(&mut *conn)
-            .await?;
-            insert_identities(conn, message.id, &[message.id]).await?;
+            insert_rows(conn, &[message]).await?;
             write_changes(conn, message, changes).await
         })
     }
@@ -173,15 +146,109 @@ async fn remove_content(conn: &mut PgConnection, message: Uuid) -> Result<(), En
     Ok(())
 }
 
+/// Inserts message rows, each holding its own id, in two statements whatever
+/// their number: a stored message's, or the copies of a fork. Their content
+/// and facts are their caller's.
+pub async fn insert_rows(
+    conn: &mut PgConnection,
+    messages: &[&MessageState],
+) -> Result<(), EngineError> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let count = messages.len();
+    let mut ids = Vec::with_capacity(count);
+    let mut threads = Vec::with_capacity(count);
+    let mut users = Vec::with_capacity(count);
+    let mut agents = Vec::with_capacity(count);
+    let mut names = Vec::with_capacity(count);
+    let mut jobs = Vec::with_capacity(count);
+    let mut statuses = Vec::with_capacity(count);
+    let mut deleted = Vec::with_capacity(count);
+    let mut created = Vec::with_capacity(count);
+    let mut edited = Vec::with_capacity(count);
+    let mut versions = Vec::with_capacity(count);
+    let mut turn_kinds = Vec::with_capacity(count);
+    let mut observed = Vec::with_capacity(count);
+    for message in messages {
+        let (user, agent, name) = match &message.author {
+            MessageAuthor::User { user_id, .. } => (Some(*user_id), None, None),
+            MessageAuthor::Agent { agent, name } => {
+                (None, Some(agent.as_uuid()), Some(name.as_str()))
+            }
+        };
+        ids.push(message.id);
+        threads.push(message.thread_id);
+        users.push(user);
+        agents.push(agent);
+        names.push(name);
+        jobs.push(message.job_id);
+        statuses.push(message.status.as_str());
+        deleted.push(message.deleted);
+        created.push(message.created_at);
+        edited.push(message.edited_at);
+        versions.push(message.version);
+        turn_kinds.push(message.turn_kind.as_str());
+        observed.push(message.observed_at.as_ref().map(ObservedAt::as_str));
+    }
+    sqlx::query(&format!(
+        "INSERT INTO {TABLE} (id, thread_id, author_user_id, author_agent_id, \
+             author_ai_name, job_id, status, deleted, created_at, edited_at, version, \
+             content_schema, turn_kind, observed_at) \
+         SELECT m.id, m.thread_id, m.author_user_id, m.author_agent_id, m.author_ai_name, \
+                m.job_id, m.status, m.deleted, m.created_at, m.edited_at, m.version, $14, \
+                m.turn_kind, m.observed_at \
+         FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::text[], \
+                     $6::uuid[], $7::text[], $8::bool[], $9::timestamptz[], \
+                     $10::timestamptz[], $11::bigint[], $12::text[], $13::text[]) \
+              AS m(id, thread_id, author_user_id, author_agent_id, author_ai_name, job_id, \
+                   status, deleted, created_at, edited_at, version, turn_kind, observed_at)"
+    ))
+    .bind(&ids)
+    .bind(&threads)
+    .bind(&users)
+    .bind(&agents)
+    .bind(&names)
+    .bind(&jobs)
+    .bind(&statuses)
+    .bind(&deleted)
+    .bind(&created)
+    .bind(&edited)
+    .bind(&versions)
+    .bind(&turn_kinds)
+    .bind(&observed)
+    .bind(CONTENT_SCHEMA)
+    .execute(&mut *conn)
+    .await?;
+    let identities: Vec<(Uuid, Uuid)> = ids.iter().map(|id| (*id, *id)).collect();
+    insert_identities(conn, &identities).await
+}
+
+/// Writes a message's content: its entries, blocks, annotations and the ids
+/// they hold.
 pub async fn write_content(
     conn: &mut PgConnection,
     message: Uuid,
     content: &Content,
 ) -> Result<(), EngineError> {
-    insert_entries(conn, message, &content.entries).await?;
-    insert_blocks(conn, message, &content.blocks).await?;
-    insert_annotations(conn, message, &content.annotations).await?;
-    insert_identities(conn, message, &content.identities()).await
+    write_contents(conn, &[(message, content)]).await
+}
+
+/// Writes the content of several messages in four statements whatever their
+/// number: entries, blocks, annotations, and the ids they hold. Each row's
+/// position is its place in its own message.
+pub async fn write_contents(
+    conn: &mut PgConnection,
+    contents: &[(Uuid, &Content)],
+) -> Result<(), EngineError> {
+    insert_entries(conn, contents).await?;
+    insert_blocks(conn, contents).await?;
+    insert_annotations(conn, contents).await?;
+    let identities: Vec<(Uuid, Uuid)> = contents
+        .iter()
+        .flat_map(|(message, content)| content.identities().into_iter().map(|id| (id, *message)))
+        .collect();
+    insert_identities(conn, &identities).await
 }
 
 fn json_of(payload: &OpaqueJson) -> Result<serde_json::Value, EngineError> {
@@ -204,44 +271,49 @@ fn sender_of(entry: &EntryRecord) -> Result<(Option<&'static str>, Option<Uuid>)
 
 async fn insert_entries(
     conn: &mut PgConnection,
-    message: Uuid,
-    entries: &[EntryRecord],
+    contents: &[(Uuid, &Content)],
 ) -> Result<(), EngineError> {
-    if entries.is_empty() {
+    let count: usize = contents.iter().map(|(_, c)| c.entries.len()).sum();
+    if count == 0 {
         return Ok(());
     }
-    let mut ids = Vec::with_capacity(entries.len());
-    let mut positions = Vec::with_capacity(entries.len());
-    let mut kinds = Vec::with_capacity(entries.len());
-    let mut states = Vec::with_capacity(entries.len());
-    let mut sender_kinds = Vec::with_capacity(entries.len());
-    let mut sender_ids = Vec::with_capacity(entries.len());
-    let mut authors = Vec::with_capacity(entries.len());
-    let mut observed = Vec::with_capacity(entries.len());
-    let mut payloads = Vec::with_capacity(entries.len());
-    for (position, entry) in entries.iter().enumerate() {
-        let (sender_kind, sender_id) = sender_of(entry)?;
-        ids.push(entry.id().as_uuid());
-        positions.push(position as i32);
-        kinds.push(entry.kind().as_str());
-        states.push(entry.state().as_str());
-        sender_kinds.push(sender_kind);
-        sender_ids.push(sender_id);
-        authors.push(entry.author().map(|author| author.as_str().to_owned()));
-        observed.push(entry.observed_at().map(|at| at.as_str().to_owned()));
-        payloads.push(json_of(entry.payload())?);
+    let mut messages = Vec::with_capacity(count);
+    let mut ids = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count);
+    let mut kinds = Vec::with_capacity(count);
+    let mut states = Vec::with_capacity(count);
+    let mut sender_kinds = Vec::with_capacity(count);
+    let mut sender_ids = Vec::with_capacity(count);
+    let mut authors = Vec::with_capacity(count);
+    let mut observed = Vec::with_capacity(count);
+    let mut payloads = Vec::with_capacity(count);
+    for (message, content) in contents {
+        for (position, entry) in content.entries.iter().enumerate() {
+            let (sender_kind, sender_id) = sender_of(entry)?;
+            messages.push(*message);
+            ids.push(entry.id().as_uuid());
+            positions.push(position as i32);
+            kinds.push(entry.kind().as_str());
+            states.push(entry.state().as_str());
+            sender_kinds.push(sender_kind);
+            sender_ids.push(sender_id);
+            authors.push(entry.author().map(|author| author.as_str().to_owned()));
+            observed.push(entry.observed_at().map(|at| at.as_str().to_owned()));
+            payloads.push(json_of(entry.payload())?);
+        }
     }
     sqlx::query(
         "INSERT INTO threads.message_entry \
              (id, message_id, position, kind, state, sender_kind, sender_id, author, \
               observed_at, payload) \
-         SELECT e.id, $1, e.position, e.kind, e.state, e.sender_kind, e.sender_id, e.author, \
-                e.observed_at, e.payload \
-         FROM unnest($2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], $7::uuid[], \
-                     $8::text[], $9::text[], $10::jsonb[]) \
-              AS e(id, position, kind, state, sender_kind, sender_id, author, observed_at, payload)",
+         SELECT e.id, e.message_id, e.position, e.kind, e.state, e.sender_kind, e.sender_id, \
+                e.author, e.observed_at, e.payload \
+         FROM unnest($1::uuid[], $2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], \
+                     $7::uuid[], $8::text[], $9::text[], $10::jsonb[]) \
+              AS e(message_id, id, position, kind, state, sender_kind, sender_id, author, \
+                   observed_at, payload)",
     )
-    .bind(message)
+    .bind(&messages)
     .bind(&ids)
     .bind(&positions)
     .bind(&kinds)
@@ -258,43 +330,48 @@ async fn insert_entries(
 
 async fn insert_blocks(
     conn: &mut PgConnection,
-    message: Uuid,
-    blocks: &[BlockRecord],
+    contents: &[(Uuid, &Content)],
 ) -> Result<(), EngineError> {
-    if blocks.is_empty() {
+    let count: usize = contents.iter().map(|(_, c)| c.blocks.len()).sum();
+    if count == 0 {
         return Ok(());
     }
-    let mut ids = Vec::with_capacity(blocks.len());
-    let mut entries = Vec::with_capacity(blocks.len());
-    let mut parents = Vec::with_capacity(blocks.len());
-    let mut positions = Vec::with_capacity(blocks.len());
-    let mut kinds = Vec::with_capacity(blocks.len());
-    let mut states = Vec::with_capacity(blocks.len());
-    let mut calls = Vec::with_capacity(blocks.len());
-    let mut observed = Vec::with_capacity(blocks.len());
-    let mut payloads = Vec::with_capacity(blocks.len());
-    for (position, block) in blocks.iter().enumerate() {
-        ids.push(block.id().as_uuid());
-        entries.push(block.entry().as_uuid());
-        parents.push(block.parent().map(|parent| parent.as_uuid()));
-        positions.push(position as i32);
-        kinds.push(block.kind().as_str());
-        states.push(block.state().as_str());
-        calls.push(block.call().map(|call| call.as_uuid()));
-        observed.push(block.observed_at().map(|at| at.as_str().to_owned()));
-        payloads.push(json_of(block.payload())?);
+    let mut messages = Vec::with_capacity(count);
+    let mut ids = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    let mut parents = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count);
+    let mut kinds = Vec::with_capacity(count);
+    let mut states = Vec::with_capacity(count);
+    let mut calls = Vec::with_capacity(count);
+    let mut observed = Vec::with_capacity(count);
+    let mut payloads = Vec::with_capacity(count);
+    for (message, content) in contents {
+        for (position, block) in content.blocks.iter().enumerate() {
+            messages.push(*message);
+            ids.push(block.id().as_uuid());
+            entries.push(block.entry().as_uuid());
+            parents.push(block.parent().map(|parent| parent.as_uuid()));
+            positions.push(position as i32);
+            kinds.push(block.kind().as_str());
+            states.push(block.state().as_str());
+            calls.push(block.call().map(|call| call.as_uuid()));
+            observed.push(block.observed_at().map(|at| at.as_str().to_owned()));
+            payloads.push(json_of(block.payload())?);
+        }
     }
     sqlx::query(
         "INSERT INTO threads.entry_block \
              (id, message_id, entry_id, parent_id, position, kind, state, call_id, observed_at, \
               payload) \
-         SELECT b.id, $1, b.entry_id, b.parent_id, b.position, b.kind, b.state, b.call_id, \
-                b.observed_at, b.payload \
-         FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::int[], $6::text[], $7::text[], \
-                     $8::uuid[], $9::text[], $10::jsonb[]) \
-              AS b(id, entry_id, parent_id, position, kind, state, call_id, observed_at, payload)",
+         SELECT b.id, b.message_id, b.entry_id, b.parent_id, b.position, b.kind, b.state, \
+                b.call_id, b.observed_at, b.payload \
+         FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::int[], $6::text[], \
+                     $7::text[], $8::uuid[], $9::text[], $10::jsonb[]) \
+              AS b(message_id, id, entry_id, parent_id, position, kind, state, call_id, \
+                   observed_at, payload)",
     )
-    .bind(message)
+    .bind(&messages)
     .bind(&ids)
     .bind(&entries)
     .bind(&parents)
@@ -324,40 +401,45 @@ pub fn positions_after_their_entry(annotations: &[PlacedAnnotation]) -> Vec<usiz
 
 async fn insert_annotations(
     conn: &mut PgConnection,
-    message: Uuid,
-    annotations: &[PlacedAnnotation],
+    contents: &[(Uuid, &Content)],
 ) -> Result<(), EngineError> {
-    if annotations.is_empty() {
+    let count: usize = contents.iter().map(|(_, c)| c.annotations.len()).sum();
+    if count == 0 {
         return Ok(());
     }
-    let mut ids = Vec::with_capacity(annotations.len());
-    let mut after = Vec::with_capacity(annotations.len());
-    let mut positions = Vec::with_capacity(annotations.len());
-    let mut kinds = Vec::with_capacity(annotations.len());
-    let mut contents = Vec::with_capacity(annotations.len());
-    for (placed, position) in annotations
-        .iter()
-        .zip(positions_after_their_entry(annotations))
-    {
-        ids.push(placed.annotation.id);
-        after.push(placed.after_entry_id);
-        positions.push(position as i32);
-        kinds.push(placed.annotation.kind().as_str());
-        contents.push(annotation_content(&placed.annotation.body)?);
+    let mut messages = Vec::with_capacity(count);
+    let mut ids = Vec::with_capacity(count);
+    let mut after = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count);
+    let mut kinds = Vec::with_capacity(count);
+    let mut bodies = Vec::with_capacity(count);
+    for (message, content) in contents {
+        for (placed, position) in content
+            .annotations
+            .iter()
+            .zip(positions_after_their_entry(&content.annotations))
+        {
+            messages.push(*message);
+            ids.push(placed.annotation.id);
+            after.push(placed.after_entry_id);
+            positions.push(position as i32);
+            kinds.push(placed.annotation.kind().as_str());
+            bodies.push(annotation_content(&placed.annotation.body)?);
+        }
     }
     sqlx::query(
         "INSERT INTO threads.message_annotation \
              (id, message_id, after_entry_id, position, kind, content) \
-         SELECT a.id, $1, a.after_entry_id, a.position, a.kind, a.content \
-         FROM unnest($2::uuid[], $3::uuid[], $4::int[], $5::text[], $6::jsonb[]) \
-              AS a(id, after_entry_id, position, kind, content)",
+         SELECT a.id, a.message_id, a.after_entry_id, a.position, a.kind, a.content \
+         FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::int[], $5::text[], $6::jsonb[]) \
+              AS a(message_id, id, after_entry_id, position, kind, content)",
     )
-    .bind(message)
+    .bind(&messages)
     .bind(&ids)
     .bind(&after)
     .bind(&positions)
     .bind(&kinds)
-    .bind(&contents)
+    .bind(&bodies)
     .execute(conn)
     .await?;
     Ok(())
@@ -377,19 +459,22 @@ fn annotation_body(kind: &str, content: serde_json::Value) -> Result<AnnotationB
         .map_err(corrupt)
 }
 
+/// Registers held ids, each `(id, message holding it)`, in one statement: an
+/// id is used once in its thread ([`held_ids`]).
 pub async fn insert_identities(
     conn: &mut PgConnection,
-    message: Uuid,
-    ids: &[Uuid],
+    identities: &[(Uuid, Uuid)],
 ) -> Result<(), EngineError> {
-    if ids.is_empty() {
+    if identities.is_empty() {
         return Ok(());
     }
+    let (ids, messages): (Vec<Uuid>, Vec<Uuid>) = identities.iter().copied().unzip();
     sqlx::query(
-        "INSERT INTO threads.message_identity (id, message_id) SELECT unnest($2::uuid[]), $1",
+        "INSERT INTO threads.message_identity (id, message_id) \
+         SELECT * FROM unnest($1::uuid[], $2::uuid[])",
     )
-    .bind(message)
-    .bind(ids)
+    .bind(&ids)
+    .bind(&messages)
     .execute(conn)
     .await?;
     Ok(())
@@ -596,6 +681,74 @@ pub async fn tail_from(
         named_deleted,
         from_named,
     }))
+}
+
+/// The messages a fork copies from a thread's list: those stored before a
+/// named message, and the named one when asked, in list order, without a
+/// message still `STREAMING` (its content is not stored yet). Read bounded:
+/// at most the limit asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub messages: Vec<Uuid>,
+}
+
+/// One statement: the head of `thread`'s list up to `message`, the named one
+/// included when `including`, at most `limit` messages — `None` when the
+/// thread holds no such message (an erased one included). On
+/// `message_thread_created_idx`, the scan stops at `limit`.
+pub async fn head_to(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    message: Uuid,
+    including: bool,
+    limit: usize,
+) -> Result<Option<Head>, EngineError> {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(&format!(
+        "WITH named AS ( \
+             SELECT created_at, id FROM {TABLE} WHERE id = $2 AND thread_id = $1 \
+         ) \
+         SELECT n.id, h.id FROM named n \
+         LEFT JOIN LATERAL ( \
+             SELECT m.id, m.created_at FROM {TABLE} m \
+             WHERE m.thread_id = $1 \
+               AND (m.created_at, m.id) <= (n.created_at, n.id) \
+               AND ($3 OR m.id <> n.id) \
+               AND m.status <> $4 \
+             ORDER BY m.created_at, m.id LIMIT $5 \
+         ) h ON true \
+         ORDER BY h.created_at, h.id"
+    ))
+    .bind(thread)
+    .bind(message)
+    .bind(including)
+    .bind(MessageStatus::Streaming.as_str())
+    .bind(limit)
+    .fetch_all(conn)
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Head {
+        messages: rows.into_iter().filter_map(|(_, id)| id).collect(),
+    }))
+}
+
+/// Every id `messages` hold — their own, their entries', blocks', citations'
+/// and annotations' — as the store registers them. One statement.
+pub async fn ids_held_by(
+    conn: &mut PgConnection,
+    messages: &[Uuid],
+) -> Result<Vec<Uuid>, EngineError> {
+    if messages.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(
+        sqlx::query_scalar("SELECT id FROM threads.message_identity WHERE message_id = ANY($1)")
+            .bind(messages)
+            .fetch_all(conn)
+            .await?,
+    )
 }
 
 /// Deletes erased messages, after reserving every id they held (their own,

@@ -61,6 +61,32 @@ impl ThreadsEvent for ThreadCommandRefused {
     const FACT: &'static str = "refused";
 }
 
+/// `thread.forked` — a thread was forked: one per confirmed
+/// [`crate::ForkThread`], staged in the transaction of the fork, never for a
+/// refused one. A service that holds rows about the origin's messages copies
+/// them for the fork: the copy of an origin message has the id
+/// [`crate::fork_copy_id`]`(thread_id, origin message id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadForked {
+    /// The fork.
+    pub thread_id: Uuid,
+    pub origin_thread_id: Uuid,
+    /// The origin's message the fork was taken at.
+    pub message_id: Uuid,
+    /// Whether that message was copied.
+    pub including: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<Uuid>,
+    /// The origin's messages that were copied, in list order.
+    #[serde(default)]
+    pub copied_message_ids: Vec<Uuid>,
+}
+
+impl ThreadsEvent for ThreadForked {
+    const AGGREGATE: &'static str = THREAD_AGGREGATE;
+    const FACT: &'static str = "forked";
+}
+
 /// `message.confirmed` — a message command was accepted and committed, or was
 /// an accepted no-op.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

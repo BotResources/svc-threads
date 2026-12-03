@@ -4,7 +4,8 @@
 //! A window is one thread (`threadsThread`, the live feed of one thread), one
 //! page of the caller's list, the most recently active first (`threadsThreads`,
 //! `threadsThreadsDeltas`), or one page of the children of a thread, the oldest
-//! first (`threadsChildThreads`). Visibility is membership
+//! first (`threadsChildThreads`), or one page of the forks of a thread, the
+//! oldest first (`threadsForks`). Visibility is membership
 //! ([`super::state::Thread`]): a thread the caller is not a member of is
 //! invisible, exactly as one that does not exist.
 
@@ -82,6 +83,12 @@ pub struct ThreadView {
     pub title: Option<String>,
     pub parent_thread_id: Option<Uuid>,
     pub origin_block_id: Option<Uuid>,
+    /// The thread it was forked from, for a fork. It may lead nowhere once
+    /// that thread is deleted.
+    pub forked_from_thread_id: Option<Uuid>,
+    /// The message of `forkedFromThreadId` the fork was taken at, set
+    /// together with it. It may lead nowhere once that message is erased.
+    pub forked_from_message_id: Option<Uuid>,
     pub status: ThreadStatusView,
     /// The user who resolved the thread, while it is resolved. A resolved
     /// thread is still `OPEN`: it accepts no message until it is reopened.
@@ -104,16 +111,27 @@ pub struct ThreadView {
 }
 
 /// What a window of [`ThreadsView`] is: one thread, one page of the caller's
-/// list, or one page of the children of a thread.
+/// list, one page of the children of a thread, or one page of its forks.
 ///
-/// `children` is skipped when absent so that the two older windows encode as
-/// they did before it existed: the pods of one rollout agree on them.
+/// `children` and `forks` are skipped when absent so that the older windows
+/// encode as they did before they existed: the pods of one rollout agree on
+/// them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ThreadsWindow {
     thread: Option<Uuid>,
     page: Option<Page<Uuid>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     children: Option<ChildrenPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forks: Option<ForksPage>,
+}
+
+/// One page of the forks of `origin`, the oldest first; the page's cursor is
+/// the fork after which it starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ForksPage {
+    origin: Uuid,
+    page: Page<Uuid>,
 }
 
 /// One page of the children of `parent`, the oldest first; the page's cursor is
@@ -145,6 +163,13 @@ impl ThreadsWindow {
             ..Self::default()
         }
     }
+
+    pub fn forks(origin: Uuid, page: Page<Uuid>) -> Self {
+        Self {
+            forks: Some(ForksPage { origin, page }),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -169,11 +194,11 @@ impl Projector for ThreadsView {
         query: &ThreadsWindow,
     ) -> Result<Population<Uuid>, EngineError> {
         let member = cx.principal().active_user();
-        match (query.thread, &query.page, &query.children, member) {
+        match (query.thread, &query.page, member) {
             // One thread: its key, seen or not — the visibility gate decides,
             // and a thread the caller joins later enters the window then.
-            (Some(thread), _, _, _) => Ok(Population::Keys(BTreeSet::from([thread]))),
-            (None, Some(page), _, Some(member)) => {
+            (Some(thread), _, _) => Ok(Population::Keys(BTreeSet::from([thread]))),
+            (None, Some(page), Some(member)) => {
                 let keys = store::page_of_member(
                     cx.pool(),
                     member,
@@ -183,17 +208,33 @@ impl Projector for ThreadsView {
                 .await?;
                 Ok(page.population(keys))
             }
-            // A fixed set: the query root orders it, the oldest first. Served
-            // to queries only, it is never an open head.
-            (None, None, Some(children), Some(member)) => {
-                let keys = store::children_page_of_member(
-                    cx.pool(),
-                    member,
-                    children.parent,
-                    children.page.cursor().copied(),
-                    cx.limit(&children.page),
-                )
-                .await?;
+            // A page of children or of forks is a fixed set: the query root
+            // orders it, the oldest first. Served to queries only, it is never
+            // an open head.
+            (None, None, Some(member)) => {
+                let keys = match (&query.children, &query.forks) {
+                    (Some(children), _) => {
+                        store::children_page_of_member(
+                            cx.pool(),
+                            member,
+                            children.parent,
+                            children.page.cursor().copied(),
+                            cx.limit(&children.page),
+                        )
+                        .await?
+                    }
+                    (None, Some(forks)) => {
+                        store::forks_page_of_member(
+                            cx.pool(),
+                            member,
+                            forks.origin,
+                            forks.page.cursor().copied(),
+                            cx.limit(&forks.page),
+                        )
+                        .await?
+                    }
+                    (None, None) => Vec::new(),
+                };
                 Ok(Population::Keys(keys.into_iter().collect()))
             }
             _ => Ok(Population::Keys(BTreeSet::new())),
@@ -210,6 +251,8 @@ impl Projector for ThreadsView {
             title: thread.title.as_ref().map(|title| title.as_str().to_owned()),
             parent_thread_id: thread.origin.map(|origin| origin.thread_id),
             origin_block_id: thread.origin.map(|origin| origin.block_id),
+            forked_from_thread_id: thread.fork.map(|fork| fork.thread_id),
+            forked_from_message_id: thread.fork.map(|fork| fork.message_id),
             status: thread.status.into(),
             resolved_by: thread.resolution.map(|resolution| resolution.by),
             resolved_at: thread.resolution.map(|resolution| resolution.at),
@@ -411,6 +454,54 @@ mod tests {
         let decoded: ThreadsWindow = serde_json::from_value(encoded).unwrap();
         let page = decoded.children.expect("the children window");
         assert_eq!((page.parent, page.page.cursor()), (thread, Some(&after)));
+    }
+
+    /// Adding the forks window changes the encoding of no older window: the
+    /// pods of a rollout from 0.13 agree on every one of them.
+    #[test]
+    fn the_forks_window_leaves_the_older_windows_encoded_as_before() {
+        let thread = Uuid::now_v7();
+        let size = service_engine::WindowSize::new(10).unwrap();
+        let after = Uuid::now_v7();
+        let children = serde_json::to_value(ThreadsWindow::children(
+            thread,
+            Page::new(Some(after), size),
+        ))
+        .unwrap();
+        assert!(children.get("forks").is_none(), "{children}");
+
+        let forks = ThreadsWindow::forks(thread, Page::new(Some(after), size));
+        let encoded = serde_json::to_value(&forks).unwrap();
+        assert!(encoded.get("children").is_none(), "{encoded}");
+        assert_eq!(
+            encoded["forks"],
+            serde_json::json!({ "origin": thread, "page": { "before": after, "size": 10 } })
+        );
+        let decoded: ThreadsWindow = serde_json::from_value(encoded).unwrap();
+        let page = decoded.forks.expect("the forks window");
+        assert_eq!((page.origin, page.page.cursor()), (thread, Some(&after)));
+    }
+
+    #[test]
+    fn a_fork_shows_its_origin_and_a_thread_that_is_none_shows_none() {
+        let reader = person(false, active());
+        let mut thread = thread_with(&[reader.user().unwrap()]);
+        let view = ThreadsView::project(&thread, &reader).unwrap();
+        assert_eq!(
+            (view.forked_from_thread_id, view.forked_from_message_id),
+            (None, None)
+        );
+        let (origin, message) = (Uuid::now_v7(), Uuid::now_v7());
+        thread.fork = Some(crate::slices::thread::state::ForkOrigin {
+            thread_id: origin,
+            message_id: message,
+        });
+        let view = ThreadsView::project(&thread, &reader).unwrap();
+        assert_eq!(
+            (view.forked_from_thread_id, view.forked_from_message_id),
+            (Some(origin), Some(message))
+        );
+        assert_eq!(view.parent_thread_id, None, "a fork has no parent");
     }
 
     #[test]

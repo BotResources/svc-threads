@@ -158,6 +158,18 @@ where
     })
 }
 
+/// Stages an event of Threads' published language in the transaction of the
+/// change it announces, beside the command's answer. The engine records it on
+/// the command's idempotency claim with the answer, so a redelivered command
+/// re-publishes both.
+pub fn publish<E>(cx: &mut Reaction<'_>, event: E) -> Result<(), Fault>
+where
+    E: ThreadsEvent + Serialize + Send + Sync + 'static,
+{
+    emit(cx, event)?;
+    Ok(())
+}
+
 /// Answers a thread command.
 pub fn answer_thread(
     cx: &mut Reaction<'_>,

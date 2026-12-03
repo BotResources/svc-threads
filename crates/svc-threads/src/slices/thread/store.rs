@@ -29,7 +29,8 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::state::{
-    MEMBER_DIM, Member, Resolution, ThreadChange, ThreadOrigin, ThreadState, UnknownStoredValue,
+    ForkOrigin, MEMBER_DIM, Member, Resolution, ThreadChange, ThreadOrigin, ThreadState,
+    UnknownStoredValue,
 };
 use crate::directory::KNOWN_USERS_TABLE;
 use crate::facts::{self, FactNoun};
@@ -37,6 +38,7 @@ use crate::fault::corrupt;
 
 pub const TABLE: &str = "threads.thread";
 const COLUMNS: &str = "t.id, t.owner_id, t.title, t.parent_thread_id, t.origin_block_id, \
+                       t.forked_from_thread_id, t.forked_from_message_id, \
                        t.status, t.resolved_by, t.resolved_at, t.created_at, \
                        t.last_activity_at, t.version";
 
@@ -105,14 +107,17 @@ impl Persistence for ThreadStore {
         Box::pin(async move {
             sqlx::query(&format!(
                 "INSERT INTO {TABLE} (id, owner_id, title, parent_thread_id, origin_block_id, \
+                     forked_from_thread_id, forked_from_message_id, \
                      status, created_at, last_activity_at, version) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
             ))
             .bind(thread.id)
             .bind(thread.owner_id)
             .bind(thread.title.as_ref().map(ThreadTitle::as_str))
             .bind(thread.origin.map(|origin| origin.thread_id))
             .bind(thread.origin.map(|origin| origin.block_id))
+            .bind(thread.fork.map(|fork| fork.thread_id))
+            .bind(thread.fork.map(|fork| fork.message_id))
             .bind(thread.status.as_str())
             .bind(thread.created_at)
             .bind(thread.last_activity_at)
@@ -327,6 +332,37 @@ pub async fn children_page_of_member(
     .await?)
 }
 
+/// One page of the forks of `origin` that `member` is a member of, the oldest
+/// first (creation, then id): those after `cursor` when one is given. One
+/// statement, on `thread_fork_idx`. The cursor positions the page only when it
+/// names one of these forks, as for [`children_page_of_member`]: any other id
+/// gives an empty page.
+pub async fn forks_page_of_member(
+    pg: &PgPool,
+    member: Uuid,
+    origin: Uuid,
+    cursor: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<Uuid>, EngineError> {
+    Ok(sqlx::query_scalar(
+        "SELECT t.id FROM threads.thread t \
+         JOIN threads.thread_member m ON m.thread_id = t.id AND m.user_id = $1 \
+         WHERE t.forked_from_thread_id = $2 \
+           AND ($3::uuid IS NULL \
+            OR (t.created_at, t.id) > \
+               (SELECT c.created_at, c.id FROM threads.thread c \
+                JOIN threads.thread_member cm ON cm.thread_id = c.id AND cm.user_id = $1 \
+                WHERE c.id = $3 AND c.forked_from_thread_id = $2)) \
+         ORDER BY t.created_at ASC, t.id ASC LIMIT $4",
+    )
+    .bind(member)
+    .bind(origin)
+    .bind(cursor)
+    .bind(limit)
+    .fetch_all(pg)
+    .await?)
+}
+
 /// Every thread: the reconcile of the members, summary and resources offers.
 /// Five statements.
 pub async fn all_threads(conn: &mut PgConnection) -> Result<Vec<ThreadState>, EngineError> {
@@ -392,6 +428,21 @@ fn thread_of_row(row: &PgRow) -> Result<ThreadState, EngineError> {
             }));
         }
     };
+    let forked_from: Option<Uuid> = row.try_get("forked_from_thread_id")?;
+    let forked_at: Option<Uuid> = row.try_get("forked_from_message_id")?;
+    let fork = match (forked_from, forked_at) {
+        (Some(thread_id), Some(message_id)) => Some(ForkOrigin {
+            thread_id,
+            message_id,
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(corrupt(UnknownStoredValue {
+                column: "thread.forked_from_message_id",
+                value: "set without its thread, or the reverse".to_owned(),
+            }));
+        }
+    };
     let resolved_by: Option<Uuid> = row.try_get("resolved_by")?;
     let resolved_at: Option<DateTime<Utc>> = row.try_get("resolved_at")?;
     let resolution = match (resolved_by, resolved_at) {
@@ -410,6 +461,7 @@ fn thread_of_row(row: &PgRow) -> Result<ThreadState, EngineError> {
         owner_id: row.try_get("owner_id")?,
         title: title.map(ThreadTitle::parse).transpose().map_err(corrupt)?,
         origin,
+        fork,
         status: ThreadStatus::parse(&status).map_err(corrupt)?,
         resolution,
         created_at,

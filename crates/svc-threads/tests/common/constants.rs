@@ -109,6 +109,37 @@ pub const Q_CHILD_THREADS: &str = "query($thread: UUID!, $size: Int!, $after: UU
     lastActivityAt version readMark affordances members { userId displayName inRoster } \
     resources { key ids } } }";
 
+/// The two fields a thread view gains with forks (0.14.0): the thread a fork
+/// was taken from and the message it was taken at, both null for a thread
+/// that is no fork. The registry names them `forked_from_thread_id` and
+/// `forked_from_message_id`; their GraphQL spelling is the oracle's
+/// assumption, agreed with the implementation, to align here and only here.
+pub const FORK_FIELDS: &str = "forkedFromThreadId forkedFromMessageId";
+
+/// One thread with every field `Q_THREAD` reads, and its origin as a fork
+/// (0.14.0). `Q_THREAD` itself stays as it was: the scenarios that predate
+/// forks keep reading the surface they were written against.
+pub const Q_FORK_VIEW: &str = "query($id: UUID!) { threadsThread(id: $id) { \
+    id ownerId title parentThreadId originBlockId forkedFromThreadId forkedFromMessageId \
+    status resolvedBy resolvedAt createdAt lastActivityAt version readMark affordances \
+    members { userId displayName inRoster } resources { key ids } } }";
+
+/// The forks of a thread, each with every field `Q_FORK_VIEW` reads: one
+/// fork's view compares whole with the thread's (0.14.0, shaped like
+/// `threadsChildThreads`; its name and arguments are the oracle's agreed
+/// assumption).
+pub const Q_FORKS: &str = "query($thread: UUID!, $size: Int!, $after: UUID) { \
+    threadsForks(threadId: $thread, size: $size, after: $after) { \
+    id ownerId title parentThreadId originBlockId forkedFromThreadId forkedFromMessageId \
+    status resolvedBy resolvedAt createdAt lastActivityAt version readMark affordances \
+    members { userId displayName inRoster } resources { key ids } } }";
+
+/// A member's list of threads, each with its origin as a fork (0.14.0).
+pub const Q_THREADS_WITH_ORIGIN: &str = "query($size: Int!, $before: UUID) { \
+    threadsThreads(size: $size, before: $before) { \
+        id ownerId title forkedFromThreadId forkedFromMessageId status lastActivityAt version \
+        readMark affordances members { userId displayName inRoster } resources { key ids } } }";
+
 /// One page of a thread's messages, the newest first; `before` names the
 /// oldest message of the previous page (0.12.0: one list, no branch).
 pub const Q_MESSAGES: &str = "query($thread: UUID!, $size: Int!, $before: UUID) { \

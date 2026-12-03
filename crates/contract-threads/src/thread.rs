@@ -68,6 +68,42 @@ pub struct CreateThread {
 }
 thread_command!(CreateThread, "create");
 
+/// `thread.fork` — a new thread under a caller-minted UUIDv7, holding a copy of
+/// an origin thread up to one of its messages. `thread_id` is the fork; the
+/// origin is never changed.
+///
+/// The fork receives the origin's resources and its messages up to
+/// `message_id` in list order — that one too when `including` — except a
+/// message still `STREAMING`. Every copy takes the id
+/// [`crate::fork_copy_id`] gives; the owner and members are the ones named
+/// here, never the origin's. A confirmed fork also publishes
+/// [`crate::ThreadForked`].
+///
+/// Refused `KEY_REUSED`, `TITLE_EMPTY`, `TITLE_TOO_LONG`, `USER_UNKNOWN`,
+/// `THREAD_NOT_FOUND` (the origin), `MESSAGE_NOT_FOUND` (not a message of the
+/// origin) and `FORK_TOO_LARGE` (more than [`crate::FORK_MAX_MESSAGES`]
+/// messages to copy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkThread {
+    /// The fork's id, minted by the commanding service.
+    pub thread_id: Uuid,
+    pub origin_thread_id: Uuid,
+    /// The origin's message the fork is taken at.
+    pub message_id: Uuid,
+    /// `true` copies the named message too; `false` stops just before it.
+    pub including: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<Uuid>,
+    /// The members besides the owner.
+    #[serde(default)]
+    pub user_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_user_id: Option<Uuid>,
+}
+thread_command!(ForkThread, "fork");
+
 /// `thread.add_members` — refused `THREAD_NOT_FOUND`, or `USER_UNKNOWN`, in
 /// which case no one of the list is added.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +283,11 @@ mod tests {
             subject(&ReopenThread::coords()),
             "integration.cmd.threads.thread.reopen.v1"
         );
+        assert_eq!(
+            subject(&ForkThread::coords()),
+            "integration.cmd.threads.thread.fork.v1"
+        );
+        assert_eq!(ForkThread::command_type(), "thread.fork");
         assert_eq!(CreateThread::command_type(), "thread.create");
     }
 

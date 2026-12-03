@@ -1,7 +1,34 @@
 //! `threads.artifact` through the engine's `Persistence` seam, soft EDA. A
 //! batch read is two statements: the artifacts, and the members of their
 //! threads. The aggregate lists its blob reference, so that the pipeline
-//! releases the bytes when the artifact is deleted (`cx.delete`).
+//! releases the bytes when the artifact is deleted (`cx.delete`), and so that
+//! the engine signs a read access to them (it signs only a reference its
+//! aggregate lists).
+//!
+//! A reference is shared once a fork copies an artifact: the copy holds the
+//! bytes of the artifact it copies. The engine's release marks the blob
+//! orphaned, and its reaper deletes an orphaned blob past the orphan window
+//! whoever else holds it, so an artifact read as sharing its reference
+//! (`blob_shared`) is deleted through this store, not the pipeline: its
+//! deletion releases nothing, and [`super::lifecycle::purge_unheld`] —
+//! scheduled by every removal, run once the removal committed — deletes the
+//! bytes when no artifact holds them any more. Two removals of the last two
+//! holders, each under its own thread's lock, may both read the other as a
+//! holder: each schedules the purge, and the one that runs after both
+//! commits finds no holder, releases the blob to the engine (the orphan mark
+//! neither removal made) and purges — should the purge fail, the engine's
+//! reaper deletes the orphaned bytes past the orphan window. A new holder only appears through a
+//! fork, under the lock of the thread of an artifact that holds the
+//! reference, so an artifact read as its reference's sole holder stays so
+//! until its own transaction ends.
+//!
+//! ENGINE GAP (br-service-engine v0.4.2): blobs offer no server-side object
+//! copy, and no server-side read or write of bytes — only a presigned upload
+//! to a client, a presigned read, a head and a purge. A fork therefore shares
+//! the bytes it copies instead of copying them. One consequence: a read access
+//! signed for an artifact before its removal keeps reading those bytes until
+//! it expires (the engine's download TTL) while another artifact holds them.
+//! A server-side copy of a blob would let a fork own bytes of its own.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -73,24 +100,7 @@ impl Persistence for ArtifactStore {
         facts: &'a [Fact],
     ) -> BoxFuture<'a, Result<(), EngineError>> {
         Box::pin(async move {
-            sqlx::query(&format!(
-                "INSERT INTO {TABLE} (id, thread_id, message_id, name, media_type, size, sha256, \
-                     blob_ref, status, created_at, version) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
-            ))
-            .bind(artifact.id)
-            .bind(artifact.thread_id)
-            .bind(artifact.message_id)
-            .bind(&artifact.name)
-            .bind(&artifact.media_type)
-            .bind(artifact.size)
-            .bind(&artifact.sha256)
-            .bind(artifact.blob_ref)
-            .bind(artifact.status.as_db())
-            .bind(artifact.created_at)
-            .bind(artifact.version)
-            .execute(&mut *conn)
-            .await?;
+            insert_rows(conn, std::slice::from_ref(artifact)).await?;
             facts::append(
                 conn,
                 FactNoun::Artifact,
@@ -137,9 +147,11 @@ async fn read_many(
     keys: &[Uuid],
 ) -> Result<Vec<(Uuid, ArtifactState)>, EngineError> {
     let rows = sqlx::query(&format!(
-        "SELECT id, thread_id, message_id, name, media_type, size, sha256, blob_ref, status, \
-                created_at, version \
-         FROM {TABLE} WHERE id = ANY($1)"
+        "SELECT a.id, a.thread_id, a.message_id, a.name, a.media_type, a.size, a.sha256, \
+                a.blob_ref, a.status, a.created_at, a.version, \
+                EXISTS (SELECT 1 FROM {TABLE} o \
+                        WHERE o.blob_ref = a.blob_ref AND o.id <> a.id) AS blob_shared \
+         FROM {TABLE} a WHERE a.id = ANY($1)"
     ))
     .bind(keys)
     .fetch_all(&mut *conn)
@@ -159,6 +171,7 @@ async fn read_many(
             size: row.try_get("size")?,
             sha256: row.try_get("sha256")?,
             blob_ref: row.try_get("blob_ref")?,
+            blob_shared: row.try_get("blob_shared")?,
             status: ArtifactStatus::from_db(&status).map_err(corrupt)?,
             created_at: row.try_get("created_at")?,
             version: row.try_get("version")?,
@@ -191,6 +204,79 @@ async fn read_many(
                 .unwrap_or_default();
             (artifact.id, artifact)
         })
+        .collect())
+}
+
+/// Inserts artifact rows, in one statement whatever their number: an upload
+/// request's, or the copies of a fork. Their facts are their caller's.
+pub async fn insert_rows(
+    conn: &mut PgConnection,
+    artifacts: &[ArtifactState],
+) -> Result<(), EngineError> {
+    if artifacts.is_empty() {
+        return Ok(());
+    }
+    let count = artifacts.len();
+    let mut ids = Vec::with_capacity(count);
+    let mut threads = Vec::with_capacity(count);
+    let mut messages = Vec::with_capacity(count);
+    let mut names = Vec::with_capacity(count);
+    let mut media_types = Vec::with_capacity(count);
+    let mut sizes = Vec::with_capacity(count);
+    let mut digests = Vec::with_capacity(count);
+    let mut blobs = Vec::with_capacity(count);
+    let mut statuses = Vec::with_capacity(count);
+    let mut created = Vec::with_capacity(count);
+    let mut versions = Vec::with_capacity(count);
+    for artifact in artifacts {
+        ids.push(artifact.id);
+        threads.push(artifact.thread_id);
+        messages.push(artifact.message_id);
+        names.push(artifact.name.as_str());
+        media_types.push(artifact.media_type.as_str());
+        sizes.push(artifact.size);
+        digests.push(artifact.sha256.as_str());
+        blobs.push(artifact.blob_ref);
+        statuses.push(artifact.status.as_db());
+        created.push(artifact.created_at);
+        versions.push(artifact.version);
+    }
+    sqlx::query(&format!(
+        "INSERT INTO {TABLE} (id, thread_id, message_id, name, media_type, size, sha256, \
+             blob_ref, status, created_at, version) \
+         SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::text[], $5::text[], \
+                              $6::bigint[], $7::text[], $8::uuid[], $9::text[], \
+                              $10::timestamptz[], $11::bigint[])"
+    ))
+    .bind(&ids)
+    .bind(&threads)
+    .bind(&messages)
+    .bind(&names)
+    .bind(&media_types)
+    .bind(&sizes)
+    .bind(&digests)
+    .bind(&blobs)
+    .bind(&statuses)
+    .bind(&created)
+    .bind(&versions)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The `ATTACHED` artifacts of `messages` of a thread: those a fork copies
+/// with them. Three statements.
+pub async fn attached_to(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    messages: &[Uuid],
+) -> Result<Vec<ArtifactState>, EngineError> {
+    let ids = ids_of_messages(conn, thread, messages).await?;
+    Ok(read_many(conn, &ids)
+        .await?
+        .into_iter()
+        .map(|(_, artifact)| artifact)
+        .filter(|artifact| artifact.status == ArtifactStatus::Attached)
         .collect())
 }
 

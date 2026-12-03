@@ -79,6 +79,66 @@ pub fn the<'a>(facts: &'a [Fact], event_type: &str) -> &'a Fact {
     found[0]
 }
 
+/// The payload keys under which a fork's `Created` fact carries its origin,
+/// the named message, whether it was included and the number of messages
+/// copied (0.14.0). The registry fixes the four values, not their keys: these
+/// are the oracle's, taken from the thread's fields as a child's `Created`
+/// fact takes them (`parent_thread_id`, `origin_block_id`) and from
+/// `MessagesErased` (`including`, `count`) — to align here and only here.
+pub const FORK_ORIGIN_KEY: &str = "forked_from_thread_id";
+pub const FORK_MESSAGE_KEY: &str = "forked_from_message_id";
+pub const FORK_INCLUDING_KEY: &str = "including";
+pub const FORK_COUNT_KEY: &str = "count";
+
+/// The fork `fork` holds one `Created` fact, carrying its origin, the message
+/// named, whether it was included and the number of messages copied.
+pub async fn assert_fork_created(
+    pool: &PgPool,
+    fork: Uuid,
+    origin: Uuid,
+    message: Uuid,
+    including: bool,
+    count: usize,
+    what: &str,
+) {
+    let facts = of(pool, "thread", fork).await;
+    let created = the(&facts, "Created");
+    let payload = &created.payload;
+    assert_eq!(
+        (
+            &payload[FORK_ORIGIN_KEY],
+            &payload[FORK_MESSAGE_KEY],
+            &payload[FORK_INCLUDING_KEY],
+            &payload[FORK_COUNT_KEY],
+        ),
+        (
+            &Value::String(origin.to_string()),
+            &Value::String(message.to_string()),
+            &Value::Bool(including),
+            &Value::from(count),
+        ),
+        "{what}: the fork's Created fact carries its origin, the named message, \
+         whether it was included and the number of messages copied: {payload}"
+    );
+}
+
+/// The thread facts of `fork`, read before anything else changed it, are
+/// exactly those a creation records: `Created`, then `MembersAdded` when it
+/// has members (T01) — the copy records nothing more.
+pub async fn assert_fork_born(pool: &PgPool, fork: Uuid, has_members: bool, what: &str) {
+    let facts = of(pool, "thread", fork).await;
+    let expected: &[&str] = if has_members {
+        &["Created", "MembersAdded"]
+    } else {
+        &["Created"]
+    };
+    assert_eq!(
+        types(&facts),
+        expected,
+        "{what}: a fork records what a creation records"
+    );
+}
+
 /// No fact, of any object, carries `needle` anywhere in its payload: a
 /// message's text, a person's name.
 pub async fn assert_no_fact_carries(pool: &PgPool, needle: &str, what: &str) {

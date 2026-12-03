@@ -213,6 +213,95 @@ in that output.
   Threads commanded meanwhile (T27 proves it nothing, from before an untitled
   thread's first message).
 
+## 0.14.0 additions — forking a thread
+
+`contract-threads` 0.11.0 carries the wire: `ForkThread` (command
+`integration.cmd.threads.thread.fork.v1`, `command_type` `thread.fork`),
+`ThreadForked` (event `integration.evt.threads.thread.forked.v1`),
+`fork_copy_id(fork_thread_id, origin_id)`, `FORK_MAX_MESSAGES` and
+`ReasonCode::ForkTooLarge`. The suite computes every copy's id with
+`fork_copy_id`, never by hand.
+
+- **The answer.** A fork is answered by `thread.confirmed` / `thread.refused`
+  naming the command, `command_type` `thread.fork` and the fork's id as
+  `thread_id` (`flows::fork_confirmed`, `flows::fork_refused`).
+- **The refusal's params**, as the fork offer names them: `TITLE_TOO_LONG`
+  `{ max_chars: 200, chars }`; `USER_UNKNOWN` `{ user_ids: [the unknown
+  ones] }`; `THREAD_NOT_FOUND` `{ origin_thread_id }`; `FORK_TOO_LARGE`
+  `{ max_messages: 10000, messages }`. `ID_NOT_UUIDV7`, `KEY_REUSED`,
+  `TITLE_EMPTY` and `MESSAGE_NOT_FOUND` are read by their code alone. A
+  command with two faults is refused with the earlier code of the offer's
+  order (T45).
+- **The event.** `common::forked::ForkedEvents` captures `thread.forked` on
+  the contract's coordinates. "Caused by the command" is read on the
+  envelope's `metadata.causation_id`. A fork without owner publishes no
+  `owner_id` key. A command delivered again past the broker's duplicate
+  window publishes the same event again, under the same `event_id` (T47).
+- **GraphQL.**
+
+  ```graphql
+  type ThreadView {
+    # ...every 0.13 field, and:
+    forkedFromThreadId: UUID     # null for a thread that is no fork
+    forkedFromMessageId: UUID    # set with forkedFromThreadId
+  }
+  threadsForks(threadId: UUID!, size: Int!, after: UUID): [ThreadView!]!
+  ```
+
+  `threadsForks` is shaped like `threadsChildThreads`: the forks of
+  `threadId` the caller is a member of, oldest first (`createdAt`, then
+  `id`), each the very view `threadsThread` answers; an `after` that is not a
+  fork the caller sees gives an empty page; a thread that does not exist, or
+  was deleted, still answers (empty, or the forks that outlive it); `size` out
+  of bounds `WINDOW_SIZE_INVALID`; a caller the human surface does not admit
+  `ACTIVE_USER_REQUIRED`. The suite reads forks with `Q_FORK_VIEW`,
+  `Q_FORKS`, `Q_THREADS_WITH_ORIGIN` and `feed::threads_list_with_origin`
+  (`common::constants::FORK_FIELDS`); `Q_THREAD`, `Q_THREADS` and
+  `THREAD_FIELDS` are unchanged, so the scenarios that predate forks keep
+  reading the surface they were written against. The SDL is not checked at
+  compile time: these documents are strings, read against the running
+  binary.
+- **The `Created` fact of a fork** carries, under the payload keys of
+  `common::facts::FORK_*_KEY`: `forked_from_thread_id` (the origin),
+  `forked_from_message_id` (the named message), `including` and `count` (the
+  number of messages copied) — the thread's field names, as a child's
+  `Created` fact carries `parent_thread_id` / `origin_block_id`, and
+  `MessagesErased`'s `including` / `count`. A copied message has no fact of
+  its own.
+- **The oracle of a copy** (`common::copies`). A message view names the
+  objects of its message under the key `id` only (message, entries, blocks —
+  a tool result's content included —, citations, annotations); the library
+  names a user under `human`, an agent under `sender`, a call under `call`.
+  A copy must read, to the member who reads both, as its origin with every
+  string naming a copied object's id replaced by its copy's and `threadId`
+  the fork; its `version` is set aside (the specification is silent) and its
+  `affordances` asserted on their own.
+- **"No bytes remain"** is read on the bucket: no object, whatever its key,
+  holds the file's bytes (`artifacts::objects_holding`). **Known limit**
+  (operator's decision, to be recorded as a contract breach): a read access
+  signed before an artifact's removal may keep serving until it expires while
+  another thread holds the same bytes; T44 asserts only that no new read
+  access is given, and that the last access dies with the last holder.
+- **Born like a creation.** A fork is at version 1; its thread facts are
+  exactly a creation's (`Created`, then `MembersAdded` when it has members,
+  `facts::assert_fork_born`); each copy is a message at version 1; a copied
+  artifact has no `artifact` fact of its own.
+- **The copy oracle remaps attached artifacts** too: `copies::ids_held` adds
+  the `content.artifact_id` of every `ARTIFACT` annotation to the copied
+  objects, so an un-remapped artifact reference reads as a defect.
+- **The event's envelope** is compared with the fork command's
+  `thread.confirmed` as the bus carries it (`Answers::envelopes_for`): the same
+  `event_type` with `forked` for `confirmed`, the same `version` (1). Its
+  payload, and F's summary entry, hold exactly the keys their offers name.
+- **Scenarios.** T42 (two tests: the gesture, with the isolation of the fork
+  after it, its live feed and its copied user turns' time; the copy of
+  `CANCELLED` and `FAILED` messages), T43 (two tests: the gesture; references
+  across messages — compaction, mails, a request made by a tool call), T44,
+  T45 (two tests: the refusals and their order; the 10,001 messages, minutes
+  on its own), T46 (two tests: the gesture; the bounds of the list, shaped
+  like T33), T47. The local compaction scenario of 0.13.1 already holds the file prefix
+  `t42_`; it is not a registry test and keeps its name here.
+
 ## 0.13.0 additions — the time a user message's turn carries
 
 No command, query or published language changes. A runner's context gives a

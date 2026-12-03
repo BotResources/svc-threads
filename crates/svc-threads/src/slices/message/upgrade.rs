@@ -436,7 +436,7 @@ async fn write(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    store::insert_identities(conn, id, &[id]).await?;
+    store::insert_identities(conn, &[(id, id)]).await?;
     store::write_content(conn, id, &converted.content).await
 }
 

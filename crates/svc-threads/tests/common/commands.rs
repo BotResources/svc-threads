@@ -4,6 +4,8 @@
 //! under their contract coordinates, and the one answer of each comes back on
 //! the contract's event coordinates, correlated by the command's id.
 
+use std::collections::BTreeSet;
+
 use br_core_integration::{
     Actor, EventMetadata, IntegrationCommand, IntegrationEvent, ServiceAccountId,
 };
@@ -72,6 +74,29 @@ impl Answers {
         .await;
         assert!(answered, "{what}: no answer to command {command_id}");
         self.for_command(command_id).remove(0)
+    }
+
+    /// The envelope of every answer to `command_id`, as the bus carried it:
+    /// its `event_type` and its `version`.
+    pub fn envelopes_for(&self, command_id: Uuid) -> Vec<(String, u8)> {
+        self.capture
+            .for_correlation(command_id)
+            .into_iter()
+            .map(|captured| {
+                let envelope: IntegrationEvent<serde_json::Value> =
+                    serde_json::from_slice(&captured.payload)
+                        .expect("an answer in the integration envelope");
+                (envelope.event_type, envelope.version)
+            })
+            .collect()
+    }
+
+    /// How many of `commands` have been answered, read in one pass over the
+    /// capture: a scenario that sends thousands of commands awaits their
+    /// answers together.
+    pub fn answered_among(&self, commands: &BTreeSet<Uuid>) -> usize {
+        let answered: BTreeSet<Uuid> = self.capture.correlation_ids().into_iter().collect();
+        answered.intersection(commands).count()
     }
 
     /// `commands`, in the order their first answers were published on the
