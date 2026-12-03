@@ -17,7 +17,7 @@ use futures_util::FutureExt as _;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{MESSAGE_FIELDS, PUSH_TIMEOUT, QUIET_WINDOW, THREAD_FIELDS, TestContext};
+use super::{FORK_FIELDS, MESSAGE_FIELDS, PUSH_TIMEOUT, QUIET_WINDOW, THREAD_FIELDS, TestContext};
 
 pub const THREAD_FEED: &str = "threadsThreadDeltas";
 pub const THREADS_LIST: &str = "threadsThreadsDeltas";
@@ -38,6 +38,18 @@ pub fn thread_feed(thread: Uuid, size: u32) -> String {
 /// Following one's list of threads live: its head page.
 pub fn threads_list(size: u32) -> String {
     let view = format!("__typename ... on ThreadView {{ {THREAD_FIELDS} }}");
+    format!(
+        "subscription {{ {THREADS_LIST}(size: {size}) {{ __typename \
+         ... on ThreadsReset {{ revision views {{ {view} }} }} \
+         ... on ThreadsUpsert {{ revision view {{ {view} }} }} \
+         ... on ThreadsRemove {{ revision projector key }} }} }}"
+    )
+}
+
+/// Following one's list of threads live, each thread with its origin as a
+/// fork (0.14.0).
+pub fn threads_list_with_origin(size: u32) -> String {
+    let view = format!("__typename ... on ThreadView {{ {THREAD_FIELDS} {FORK_FIELDS} }}");
     format!(
         "subscription {{ {THREADS_LIST}(size: {size}) {{ __typename \
          ... on ThreadsReset {{ revision views {{ {view} }} }} \

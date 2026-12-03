@@ -22,7 +22,7 @@ use contract_threads::llm::{
     ToolName, Turn, TurnClosure, TurnEntry, TurnId,
 };
 use contract_threads::{
-    Annotation, AnnotationBody, ArtifactRef, Chunk, LibraryJson, Notice, PlacedAnnotation,
+    Annotation, AnnotationBody, ArtifactRef, Chunk, JobRef, LibraryJson, Notice, PlacedAnnotation,
     ThreadRef,
 };
 use serde::Serialize;
@@ -392,6 +392,13 @@ pub fn thread_reference(thread: Uuid) -> Annotation {
     Annotation {
         id: Uuid::now_v7(),
         body: AnnotationBody::ThreadReference(ThreadRef { thread_id: thread }),
+    }
+}
+
+pub fn job_reference(job: Uuid) -> Annotation {
+    Annotation {
+        id: Uuid::now_v7(),
+        body: AnnotationBody::JobReference(JobRef { job_id: job }),
     }
 }
 

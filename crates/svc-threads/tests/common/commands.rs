@@ -4,6 +4,8 @@
 //! under their contract coordinates, and the one answer of each comes back on
 //! the contract's event coordinates, correlated by the command's id.
 
+use std::collections::BTreeSet;
+
 use br_core_integration::{
     Actor, EventMetadata, IntegrationCommand, IntegrationEvent, ServiceAccountId,
 };
@@ -72,6 +74,14 @@ impl Answers {
         .await;
         assert!(answered, "{what}: no answer to command {command_id}");
         self.for_command(command_id).remove(0)
+    }
+
+    /// How many of `commands` have been answered, read in one pass over the
+    /// capture: a scenario that sends thousands of commands awaits their
+    /// answers together.
+    pub fn answered_among(&self, commands: &BTreeSet<Uuid>) -> usize {
+        let answered: BTreeSet<Uuid> = self.capture.correlation_ids().into_iter().collect();
+        answered.intersection(commands).count()
     }
 
     /// `commands`, in the order their first answers were published on the

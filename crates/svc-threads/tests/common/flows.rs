@@ -10,9 +10,9 @@ use br_core_auth::Passport;
 use contract_threads::llm::{Conversation, PlainBlock, ProjectedThread, Turn, TurnEntry};
 use contract_threads::{
     AiDelivery, AiTurn, CompleteMessage, CreateThread, DeleteMessage, EditMessage, EraseMessages,
-    LibraryJson, MessageCommandConfirmed, MessageCommandRefused, MessageStatus, MessageTurn,
-    PlacedAnnotation, ReasonCode, ReopenThread, ResolveThread, StoreMessageV3, StreamSeal,
-    ThreadCommandConfirmed, ThreadCommandRefused, ThreadsCommand, UserTurn,
+    ForkThread, LibraryJson, MessageCommandConfirmed, MessageCommandRefused, MessageStatus,
+    MessageTurn, PlacedAnnotation, ReasonCode, ReopenThread, ResolveThread, StoreMessageV3,
+    StreamSeal, ThreadCommandConfirmed, ThreadCommandRefused, ThreadsCommand, UserTurn,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,8 +21,8 @@ use uuid::Uuid;
 use super::commands::{Answer, commanding_service, send, send_as};
 use super::content::{self, Agent};
 use super::{
-    PUSH_TIMEOUT, Person, Q_CHILD_THREADS, Q_CONTEXT_FOR, Q_CONTEXT_UP_TO, Q_MESSAGES, Q_THREAD,
-    Q_THREADS, QUIET_WINDOW, TestContext, eventually, gql,
+    PUSH_TIMEOUT, Person, Q_CHILD_THREADS, Q_CONTEXT_FOR, Q_CONTEXT_UP_TO, Q_FORK_VIEW, Q_FORKS,
+    Q_MESSAGES, Q_THREAD, Q_THREADS, QUIET_WINDOW, TestContext, eventually, gql,
 };
 
 // ── commands and their one answer ───────────────────────────────────────────
@@ -264,6 +264,113 @@ pub async fn await_members(
     })
     .await;
     ctx.published_members(thread).await.expect("waited above")
+}
+
+// ── forks (0.14.0) ──────────────────────────────────────────────────────────
+
+/// A fork of `origin` at `message` — that message copied too when
+/// `including` — under a fresh UUIDv7, with `owner` (if any) and `users`, on
+/// the owner's gesture; untitled.
+pub fn fork_of(
+    origin: Uuid,
+    message: Uuid,
+    including: bool,
+    owner: Option<Uuid>,
+    users: &[Uuid],
+) -> ForkThread {
+    ForkThread {
+        thread_id: Uuid::now_v7(),
+        origin_thread_id: origin,
+        message_id: message,
+        including,
+        owner_id: owner,
+        user_ids: users.to_vec(),
+        title: None,
+        acting_user_id: owner,
+    }
+}
+
+/// A fork's answer: `thread.confirmed` naming the command, `thread.fork` and
+/// the fork.
+pub async fn fork_confirmed(
+    ctx: &TestContext,
+    command_id: Uuid,
+    fork: &ForkThread,
+    what: &str,
+) -> ThreadCommandConfirmed {
+    let confirmed = thread_confirmed(ctx, command_id, what).await;
+    assert_eq!(
+        confirmed.command_type, "thread.fork",
+        "{what}: {confirmed:?}"
+    );
+    assert_eq!(confirmed.thread_id, fork.thread_id, "{what}: {confirmed:?}");
+    confirmed
+}
+
+/// A fork's refusal: `thread.refused` naming the command, `thread.fork`, the
+/// fork's id and `code`.
+pub async fn fork_refused(
+    ctx: &TestContext,
+    command_id: Uuid,
+    fork: &ForkThread,
+    code: ReasonCode,
+    what: &str,
+) -> ThreadCommandRefused {
+    let refused = thread_refused(ctx, command_id, code, what).await;
+    assert_eq!(refused.command_type, "thread.fork", "{what}: {refused:?}");
+    assert_eq!(refused.thread_id, fork.thread_id, "{what}: {refused:?}");
+    refused
+}
+
+/// `fork` sent, confirmed, and its members entry published; answers the
+/// fork's id.
+pub async fn fork(ctx: &TestContext, fork: ForkThread) -> Uuid {
+    let thread = fork.thread_id;
+    let command_id = command(ctx, &fork).await;
+    fork_confirmed(ctx, command_id, &fork, "the fork").await;
+    await_members(ctx, thread, "the fork's members entry").await;
+    thread
+}
+
+/// One thread as `passport` sees it, with its origin as a fork: its view, or
+/// `null`.
+pub async fn fork_view(ctx: &TestContext, passport: &Passport, thread: Uuid) -> Value {
+    let answer = ctx
+        .run(passport, Q_FORK_VIEW, json!({ "id": thread }))
+        .await;
+    gql::data(&answer, "threadsThread").clone()
+}
+
+/// One page of the forks of `thread` as `passport` sees them: the raw answer.
+pub async fn forks_answer(
+    ctx: &TestContext,
+    passport: &Passport,
+    thread: Uuid,
+    size: i64,
+    after: Option<Uuid>,
+) -> Value {
+    ctx.run(
+        passport,
+        Q_FORKS,
+        json!({ "thread": thread, "size": size, "after": after }),
+    )
+    .await
+}
+
+/// One page of the forks of `thread` as `passport` sees them, in order,
+/// asserting the answer carries no error.
+pub async fn forks(
+    ctx: &TestContext,
+    passport: &Passport,
+    thread: Uuid,
+    size: i64,
+    after: Option<Uuid>,
+) -> Vec<Value> {
+    let answer = forks_answer(ctx, passport, thread, size, after).await;
+    gql::data(&answer, "threadsForks")
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("threadsForks answers a list: {answer}"))
 }
 
 // ── messages ────────────────────────────────────────────────────────────────

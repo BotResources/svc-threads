@@ -161,6 +161,29 @@ pub async fn fetch(url: &str) -> (u16, Vec<u8>) {
 
 /// How many objects the bucket holds.
 pub async fn object_count(ctx: &TestContext) -> usize {
+    object_keys(ctx).await.len()
+}
+
+/// How many objects of the bucket hold exactly `bytes`, whatever their key:
+/// "no bytes of a file remain" reads zero here, however the store keeps a
+/// copy (0.14.0, a fork's artifacts).
+pub async fn objects_holding(ctx: &TestContext, bytes: &[u8]) -> usize {
+    let (bucket, credentials) = bucket_of(ctx);
+    let mut holding = 0;
+    for key in object_keys(ctx).await {
+        let url = bucket
+            .get_object(Some(&credentials), &key)
+            .sign(Duration::from_secs(60));
+        let (status, stored) = fetch(url.as_str()).await;
+        assert_eq!(status, 200, "the bucket serves its object {key}");
+        if stored == bytes {
+            holding += 1;
+        }
+    }
+    holding
+}
+
+fn bucket_of(ctx: &TestContext) -> (Bucket, Credentials) {
     let bucket = Bucket::new(
         ctx.minio.endpoint().parse().expect("a valid endpoint url"),
         UrlStyle::Path,
@@ -169,6 +192,12 @@ pub async fn object_count(ctx: &TestContext) -> usize {
     )
     .expect("a valid bucket");
     let credentials = Credentials::new(ctx.minio.access_key(), ctx.minio.secret_key());
+    (bucket, credentials)
+}
+
+/// The keys of every object the bucket holds.
+async fn object_keys(ctx: &TestContext) -> Vec<String> {
+    let (bucket, credentials) = bucket_of(ctx);
     let url = bucket
         .list_objects_v2(Some(&credentials))
         .sign(Duration::from_secs(60));
@@ -181,5 +210,7 @@ pub async fn object_count(ctx: &TestContext) -> usize {
     ListObjectsV2::parse_response(&body)
         .unwrap_or_else(|e| panic!("a bucket listing ({e}): {body}"))
         .contents
-        .len()
+        .into_iter()
+        .map(|object| object.key)
+        .collect()
 }
