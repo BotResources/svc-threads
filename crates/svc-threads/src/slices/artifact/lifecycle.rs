@@ -378,29 +378,58 @@ fn purge_after_commit(ops: &mut Ops<'_>, artifacts: &[ArtifactState]) -> Result<
 
 /// Purges released bytes. A reference some artifact still holds is never
 /// purged, so a forged or repeated message changes nothing.
+///
+/// Every reference found unheld is also released to the engine (its blob
+/// marked orphaned) in this reaction's transaction. Two removals of the last
+/// two holders of shared bytes, each under its own thread's lock, may both
+/// have read the other as a holder and deleted their row without a release:
+/// this release is then the only orphan mark the bytes get, and the engine's
+/// reaper deletes them past the orphan window even if the purge below fails.
+/// A failed purge is therefore logged, not retried: the release commits.
+/// Releasing a blob no artifact lists is legal in the engine — an update of
+/// its row, none for a reference already purged.
 pub fn bytes_released<'r>(
     cx: &'r mut Reaction<'r>,
     message: BytesReleased,
 ) -> BoxFuture<'r, Result<(), Fault>> {
-    Box::pin(async move { purge_unheld(cx.connection(), &message.blob_refs).await })
+    Box::pin(async move {
+        let released = unheld(cx.connection(), &message.blob_refs).await?;
+        for reference in &released {
+            cx.release_blob(*reference)?;
+        }
+        if let Err(fault) = reader()?.purge_references(&released).await {
+            tracing::warn!(
+                references = released.len(),
+                error = %fault,
+                "released bytes could not be purged now; the engine's reaper deletes them \
+                 past the orphan window"
+            );
+        }
+        Ok(())
+    })
 }
 
 /// Purges the bytes behind `blob_refs` that no artifact holds, through the
 /// engine's blob reader (object and blob row). Purging a reference already
 /// purged changes nothing.
 pub async fn purge_unheld(conn: &mut sqlx::PgConnection, blob_refs: &[Uuid]) -> Result<(), Fault> {
+    let released = unheld(conn, blob_refs).await?;
+    reader()?.purge_references(&released).await?;
+    Ok(())
+}
+
+/// The references among `blob_refs` that no artifact holds.
+async fn unheld(conn: &mut sqlx::PgConnection, blob_refs: &[Uuid]) -> Result<Vec<BlobRef>, Fault> {
     let held: Vec<Uuid> =
         sqlx::query_scalar("SELECT blob_ref FROM threads.artifact WHERE blob_ref = ANY($1)")
             .bind(blob_refs)
             .fetch_all(conn)
             .await?;
-    let released: Vec<BlobRef> = blob_refs
+    Ok(blob_refs
         .iter()
         .filter(|reference| !held.contains(reference))
         .map(|reference| BlobRef(*reference))
-        .collect();
-    reader()?.purge_references(&released).await?;
-    Ok(())
+        .collect())
 }
 
 /// The artifact itself, unlocked: its thread, for a reaction that must lock the

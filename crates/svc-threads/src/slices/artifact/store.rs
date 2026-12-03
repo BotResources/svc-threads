@@ -15,7 +15,9 @@
 //! bytes when no artifact holds them any more. Two removals of the last two
 //! holders, each under its own thread's lock, may both read the other as a
 //! holder: each schedules the purge, and the one that runs after both
-//! commits finds no holder and purges. A new holder only appears through a
+//! commits finds no holder, releases the blob to the engine (the orphan mark
+//! neither removal made) and purges — should the purge fail, the engine's
+//! reaper deletes the orphaned bytes past the orphan window. A new holder only appears through a
 //! fork, under the lock of the thread of an artifact that holds the
 //! reference, so an artifact read as its reference's sole holder stays so
 //! until its own transaction ends.
