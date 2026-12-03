@@ -53,7 +53,7 @@ pub struct Forked {
 pub enum Judged {
     Refused(Refusal),
     Needs(Needed),
-    Born(Forked),
+    Born(Box<Forked>),
 }
 
 /// `thread.fork`. `exists` says whether the fork's id is already held;
@@ -130,7 +130,7 @@ pub fn fork(
         meta,
         now,
     )?;
-    Ok(Judged::Born(Forked { thread, copied }))
+    Ok(Judged::Born(Box::new(Forked { thread, copied })))
 }
 
 #[cfg(test)]

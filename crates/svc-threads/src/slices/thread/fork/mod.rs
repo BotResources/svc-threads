@@ -114,7 +114,7 @@ async fn fork_thread(
             call.meta.occurred_at,
         )? {
             Judged::Refused(refusal) => return Ok(Err(refusal)),
-            Judged::Born(forked) => break forked,
+            Judged::Born(forked) => break *forked,
             Judged::Needs(Needed::Roster) => {
                 in_roster = Some(directory::in_roster(cx.connection(), &named).await?);
             }
