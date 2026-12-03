@@ -17,6 +17,14 @@
 //! fork, under the lock of the thread of an artifact that holds the
 //! reference, so an artifact read as its reference's sole holder stays so
 //! until its own transaction ends.
+//!
+//! ENGINE GAP (br-service-engine v0.4.2): blobs offer no server-side object
+//! copy, and no server-side read or write of bytes — only a presigned upload
+//! to a client, a presigned read, a head and a purge. A fork therefore shares
+//! the bytes it copies instead of copying them. One consequence: a read access
+//! signed for an artifact before its removal keeps reading those bytes until
+//! it expires (the engine's download TTL) while another artifact holds them.
+//! A server-side copy of a blob would let a fork own bytes of its own.
 
 use std::collections::{BTreeSet, HashMap};
 
