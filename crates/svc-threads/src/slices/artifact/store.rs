@@ -1,14 +1,16 @@
 //! `threads.artifact` through the engine's `Persistence` seam, soft EDA. A
 //! batch read is two statements: the artifacts, and the members of their
 //! threads. The aggregate lists its blob reference, so that the pipeline
-//! releases the bytes when the artifact is deleted (`cx.delete`) — unless
-//! another artifact holds the same reference.
+//! releases the bytes when the artifact is deleted (`cx.delete`), and so that
+//! the engine signs a read access to them (it signs only a reference its
+//! aggregate lists).
 //!
 //! A reference is shared once a fork copies an artifact: the copy holds the
 //! bytes of the artifact it copies. The engine's release marks the blob
 //! orphaned, and its reaper deletes an orphaned blob past the orphan window
-//! whoever else holds it, so an artifact that shares its reference lists none:
-//! its deletion releases nothing, and [`super::lifecycle::purge_unheld`] —
+//! whoever else holds it, so an artifact read as sharing its reference
+//! (`blob_shared`) is deleted through this store, not the pipeline: its
+//! deletion releases nothing, and [`super::lifecycle::purge_unheld`] —
 //! scheduled by every removal, run once the removal committed — deletes the
 //! bytes when no artifact holds them any more. Two removals of the last two
 //! holders, each under its own thread's lock, may both read the other as a
@@ -133,13 +135,8 @@ impl Aggregate for ArtifactState {
         &self.pending
     }
 
-    /// None while another artifact holds the same reference: see the module.
     fn blob_refs(&self) -> Vec<BlobRef> {
-        if self.blob_shared {
-            Vec::new()
-        } else {
-            vec![BlobRef(self.blob_ref)]
-        }
+        vec![BlobRef(self.blob_ref)]
     }
 }
 
@@ -310,40 +307,4 @@ pub async fn ids_of_messages(
     .bind(messages)
     .fetch_all(conn)
     .await?)
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::Utc;
-
-    use super::*;
-
-    fn attached(blob_shared: bool) -> ArtifactState {
-        ArtifactState {
-            id: Uuid::now_v7(),
-            thread_id: Uuid::now_v7(),
-            message_id: Some(Uuid::now_v7()),
-            name: "report.csv".into(),
-            media_type: "text/csv".into(),
-            size: 3,
-            sha256: "a".repeat(64),
-            blob_ref: Uuid::now_v7(),
-            blob_shared,
-            status: ArtifactStatus::Attached,
-            created_at: Utc::now(),
-            version: 2,
-            members: BTreeSet::new(),
-            pending: Vec::new(),
-        }
-    }
-
-    /// The engine orphans the references an aggregate lists when it is
-    /// deleted, and its reaper deletes an orphaned blob whoever else holds it:
-    /// an artifact whose bytes another holds lists none.
-    #[test]
-    fn an_artifact_lists_its_blob_only_while_no_other_artifact_holds_it() {
-        let sole = attached(false);
-        assert_eq!(sole.blob_refs(), [BlobRef(sole.blob_ref)]);
-        assert!(attached(true).blob_refs().is_empty());
-    }
 }

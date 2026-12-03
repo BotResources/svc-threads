@@ -117,7 +117,7 @@ pub fn fork(
         },
         Some(ForkCopied {
             including: command.including,
-            copied_messages: copied.len(),
+            count: copied.len(),
         }),
         meta,
         now,
@@ -375,7 +375,7 @@ mod tests {
                 "forked_from_thread_id": origin.id,
                 "forked_from_message_id": named,
                 "including": false,
-                "copied_messages": 1,
+                "count": 1,
             })
         );
         assert_eq!(facts[1].event_type, MEMBERS_ADDED);

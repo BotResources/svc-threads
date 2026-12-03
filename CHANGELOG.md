@@ -47,7 +47,7 @@ messages. `contract-threads` moves to 0.11.0 (`ForkThread`, `ThreadForked`,
   and message, `including`, its owner and the origin's copied messages in
   list order.
 - The fork's `Created` fact carries its origin thread and message,
-  `including` and `copied_messages`; the copies record no fact of their own.
+  `including` and `count` (the messages copied); the copies record no fact of their own.
 - `ThreadView.forkedFromThreadId` and `forkedFromMessageId`; query
   `threadsForks(threadId, size, after)`, a member's forks of a thread, the
   oldest first (creation, then id), by pages after a given fork, still served

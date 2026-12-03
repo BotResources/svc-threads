@@ -262,7 +262,9 @@ pub struct NewThread {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ForkCopied {
     pub including: bool,
-    pub copied_messages: usize,
+    /// How many messages were copied, under `count` as `MessagesErased`
+    /// counts the messages it removed.
+    pub count: usize,
 }
 
 #[derive(Serialize)]

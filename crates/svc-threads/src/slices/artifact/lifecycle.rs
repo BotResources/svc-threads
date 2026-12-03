@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use service_engine::blobs::{Sha256Digest, UploadExpectation};
 use service_engine::gate::Reason;
 use service_engine::inbound::{ReactionCoordinates, ReactionMessage};
+use service_engine::persistence::Persistence;
 use service_engine::pipeline::{Mutation, MutationInput, OneShot, Ops, Reaction};
 use service_engine::{BlobReader, BlobRef, PersistenceExt, UploadUrl};
 use uuid::Uuid;
@@ -282,9 +283,14 @@ pub async fn attach(
 
 // ── removing ────────────────────────────────────────────────────────────────
 
-/// Deletes an artifact through the pipeline, so that the engine releases its
-/// bytes in the same transaction; records its `Removed` fact when it has a
-/// reason of its own (a thread's `Deleted` fact covers the thread's).
+/// Deletes an artifact, recording its `Removed` fact when it has a reason of
+/// its own (a thread's `Deleted` fact covers the thread's). An artifact that
+/// holds its bytes alone is deleted through the pipeline, so that the engine
+/// releases them in the same transaction. One whose bytes another artifact
+/// holds (a fork's copy, or its origin) has its row deleted through its store:
+/// the engine's release would orphan bytes still held, and its reaper deletes
+/// an orphaned blob whoever holds it. The purge scheduled after the commit
+/// deletes them once no artifact holds them (see [`super::store`]).
 async fn remove(
     ops: &mut Ops<'_>,
     artifact: &ArtifactState,
@@ -301,7 +307,11 @@ async fn remove(
         )
         .await?;
     }
-    ops.delete(artifact).await?;
+    if artifact.blob_shared {
+        ArtifactStore::delete(ops.connection(), &artifact.id).await?;
+    } else {
+        ops.delete(artifact).await?;
+    }
     Ok(())
 }
 

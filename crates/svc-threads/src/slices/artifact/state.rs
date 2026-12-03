@@ -167,8 +167,8 @@ pub struct ArtifactState {
     /// be held by several artifacts.
     pub blob_ref: Uuid,
     /// Whether another artifact held the same reference when this one was
-    /// read: its removal then leaves the bytes to the purge, which keeps them
-    /// while any artifact holds them.
+    /// read: its removal then releases nothing to the engine and leaves the
+    /// bytes to the purge, which keeps them while any artifact holds them.
     pub blob_shared: bool,
     pub status: ArtifactStatus,
     pub created_at: DateTime<Utc>,
