@@ -162,8 +162,14 @@ pub struct ArtifactState {
     pub size: i64,
     /// Lowercase hex SHA-256 the upload is pinned to.
     pub sha256: String,
-    /// The engine's blob reference of its bytes.
+    /// The engine's blob reference of its bytes. An artifact copied into a
+    /// fork holds the reference of the artifact it copies: one reference may
+    /// be held by several artifacts.
     pub blob_ref: Uuid,
+    /// Whether another artifact held the same reference when this one was
+    /// read: its removal then leaves the bytes to the purge, which keeps them
+    /// while any artifact holds them.
+    pub blob_shared: bool,
     pub status: ArtifactStatus,
     pub created_at: DateTime<Utc>,
     pub version: i64,
@@ -211,6 +217,7 @@ impl ArtifactState {
             size: declared.size,
             sha256: declared.sha256,
             blob_ref: declared.blob_ref,
+            blob_shared: false,
             status: ArtifactStatus::Pending,
             created_at: now,
             version: 1,
