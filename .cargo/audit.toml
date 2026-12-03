@@ -11,4 +11,8 @@ ignore = [
     # chrono is unmaintained (informational): the dates of the service, of its
     # published language and of the libraries it builds on. See deny.toml.
     "RUSTSEC-2026-0543",
+    # curve25519-dalek AVX-512 backend via async-nats → nkeys → ed25519-dalek:
+    # compiled on nightly only; never build a shipped binary on nightly while
+    # this stands. See deny.toml.
+    "RUSTSEC-2026-0620",
 ]
