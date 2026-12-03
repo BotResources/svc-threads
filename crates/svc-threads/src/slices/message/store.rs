@@ -1029,19 +1029,57 @@ mod tests {
         );
     }
 
+    /// The kinds a CHECK of `table` admits once the migrations that define it
+    /// are applied in order: the last definition wins.
+    fn admitted_kinds(table: &str, constraint: &str) -> std::collections::BTreeSet<String> {
+        let migrations = [
+            include_str!("../../../migrations/9800000005_llm_messages_2_records.sql"),
+            include_str!("../../../migrations/9800000010_compaction_kinds.sql"),
+        ];
+        let mut admitted = None;
+        for migration in migrations {
+            let anchors = [
+                format!("CREATE TABLE {table}"),
+                format!("ADD CONSTRAINT {constraint}"),
+            ];
+            let Some(from) = anchors
+                .iter()
+                .find_map(|anchor| migration.find(anchor.as_str()))
+            else {
+                continue;
+            };
+            let rest = &migration[from..];
+            let rest = &rest[rest.find("CHECK (kind IN (").expect("the kind CHECK")..];
+            let rest = &rest[..rest.find("))").expect("the end of the kind CHECK")];
+            admitted = Some(
+                rest.split('\'')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        admitted.expect("a kind CHECK")
+    }
+
     #[test]
     fn the_entry_kind_column_admits_every_kind_of_the_library() {
-        let migration = include_str!("../../../migrations/9800000005_llm_messages_2_records.sql");
-        let table = &migration[migration
-            .find("CREATE TABLE threads.message_entry")
-            .expect("the entry table")..];
-        let check = &table[table.find("CHECK (kind IN (").expect("the kind CHECK")..];
-        let check = &check[..check.find("))").expect("the end of the kind CHECK")];
-        let admitted: BTreeSet<&str> = check.split('\'').skip(1).step_by(2).collect();
-        let library: BTreeSet<&str> = contract_threads::llm::TurnEntryKind::ALL
+        let admitted = admitted_kinds("threads.message_entry", "message_entry_kind_check");
+        let library: std::collections::BTreeSet<String> = contract_threads::llm::TurnEntryKind::ALL
             .iter()
-            .map(|kind| kind.as_str())
+            .map(|kind| kind.as_str().to_owned())
             .collect();
+        assert_eq!(admitted, library);
+    }
+
+    #[test]
+    fn the_block_kind_column_admits_every_kind_of_the_library() {
+        let admitted = admitted_kinds("threads.entry_block", "entry_block_kind_check");
+        let library: std::collections::BTreeSet<String> =
+            contract_threads::llm::ContentBlockKind::ALL
+                .iter()
+                .map(|kind| kind.as_str().to_owned())
+                .collect();
         assert_eq!(admitted, library);
     }
 }

@@ -81,6 +81,35 @@ ignore = [
     # Tools: cargo audit reports an unmaintained crate as a warning and passes;
     # the entry is mirrored in .cargo/audit.toml to keep the two lists equal.
     { id = "RUSTSEC-2026-0543" },
+    # RUSTSEC-2026-0620 — curve25519-dalek 4.1.3 (wrong scalar multiplication in
+    # the AVX-512 IFMA backend, x86_64).
+    #
+    # Why: curve25519-dalek enters the build graph through async-nats 0.48.0 →
+    # nkeys 0.4 → ed25519-dalek 2. In 4.x the faulty backend compiles only under
+    # `cfg(all(curve25519_dalek_backend = "simd", nightly))`. `simd` is the
+    # default backend on x86_64, so the stable compiler is what keeps the code
+    # out. Every service build is on stable: the CI and CD jobs that build the
+    # service install the stable toolchain, the Dockerfile only copies the
+    # compiled binary, the repository holds no rust-toolchain file, and no
+    # backend cfg or target-cpu is set. Never build a shipped binary on nightly
+    # while this ignore stands.
+    #
+    # The one nightly use: job `record-contract` of cd.yml runs
+    # `cargo public-api` on `contract-threads`. It ships no binary, and the
+    # dependency tree of that crate holds no curve25519-dalek:
+    # `cargo tree -p contract-threads -i curve25519-dalek --all-features
+    # --target all -e all --locked` answers "package ID specification
+    # `curve25519-dalek` did not match any packages" (checked 2026-12-03).
+    #
+    # Upstream status (checked 2026-12-03): fixed in curve25519-dalek >= 5.1.0
+    # only, which ed25519-dalek 2 cannot take; the latest async-nats (0.53.0)
+    # still requires nkeys ^0.4; the nkeys bump is open as
+    # nats-io/nats.rs#1712. Retire this ignore when an async-nats release
+    # accepts nkeys >= 0.5 and the service builds on it.
+    #
+    # Tools: cargo audit and cargo deny both need this entry. Mirrored in
+    # .cargo/audit.toml.
+    { id = "RUSTSEC-2026-0620" },
 ]
 
 [licenses]

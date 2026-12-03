@@ -6,7 +6,7 @@ use contract_threads::llm::{
 };
 use contract_threads::{Annotation, AnnotationBody, ArtifactRef, LibraryJson, MessageStatus};
 
-use contract_threads::llm::ModelResponse;
+use contract_threads::llm::{Compaction, ModelResponse};
 
 use super::*;
 use crate::slices::message::close::{CloseKind, Closed, close, reason};
@@ -114,6 +114,21 @@ impl Writer {
         self.entry(entry.into())
     }
 
+    pub(crate) fn turn(&self) -> TurnId {
+        self.turn
+    }
+
+    pub(crate) fn judged_for(&self, agent: AgentId) -> Judged {
+        self.draft
+            .judge(
+                self.turn,
+                agent,
+                &Author::new("Analyst").unwrap(),
+                &HashSet::new(),
+            )
+            .unwrap()
+    }
+
     pub(crate) fn judged(&self) -> Judged {
         self.judged_holding(&HashSet::new())
     }
@@ -127,6 +142,19 @@ impl Writer {
                 held,
             )
             .unwrap()
+    }
+
+    pub(crate) fn closed_for(&self, agent: AgentId, kind: CloseKind) -> Closed {
+        let judged = self
+            .draft
+            .judge(
+                self.turn,
+                agent,
+                &Author::new("Analyst").unwrap(),
+                &HashSet::new(),
+            )
+            .unwrap();
+        close(judged, &Closing::of(kind)).unwrap()
     }
 
     pub(crate) fn closed(&self, kind: CloseKind) -> Closed {
@@ -569,4 +597,67 @@ fn a_keepalive_changes_neither_a_stream_that_produces_nor_one_already_refused() 
     let refusal = refused.draft.refusal().cloned().expect("refused");
     refused.push(Chunk::keepalive());
     assert_eq!(refused.draft.refusal(), Some(&refusal));
+}
+
+fn a_compaction_of(agent: AgentId, covers: EntryId) -> TurnEntry {
+    Compaction::new(
+        EntryId::from_uuid(v7()).unwrap(),
+        agent,
+        "A checkpoint.",
+        covers,
+    )
+    .unwrap()
+    .into()
+}
+
+#[test]
+fn a_compaction_chunk_of_the_agent_of_the_message_folds_and_the_message_completes() {
+    let agent = AgentId::from_uuid(v7()).unwrap();
+    let mut writer = Writer::new();
+    let covered = EntryId::from_uuid(v7()).unwrap();
+    writer.entry(a_compaction_of(agent, covered));
+    assert_eq!(writer.draft.refusal(), None);
+    writer.text_response(&["Carrying on."], Some(ResponseEnding::finished()));
+    assert_eq!(writer.draft.refusal(), None);
+    let closed = writer.closed_for(agent, CloseKind::Complete);
+    assert_eq!(closed.status, MessageStatus::Completed);
+    assert_eq!(closed.reason, None);
+    assert_eq!(
+        kinds(&closed.content),
+        [
+            ("compaction", "complete"),
+            ("model_response", "complete"),
+            ("turn_closure", "complete")
+        ]
+    );
+}
+
+#[test]
+fn a_compaction_chunk_of_another_agent_than_the_message_fails_it_disallowed_kind() {
+    let (agent, other) = (
+        AgentId::from_uuid(v7()).unwrap(),
+        AgentId::from_uuid(v7()).unwrap(),
+    );
+    let mut writer = Writer::new();
+    writer.entry(a_compaction_of(other, EntryId::from_uuid(v7()).unwrap()));
+    assert_eq!(
+        writer.draft.refusal(),
+        None,
+        "the stream cannot know the agent"
+    );
+    let closed = writer.closed_for(agent, CloseKind::Complete);
+    assert_eq!(closed.status, MessageStatus::Failed);
+    assert_eq!(closed.reason, Some("disallowed_kind"));
+}
+
+#[test]
+fn a_second_agents_compaction_in_one_stream_is_refused_at_the_fold() {
+    let (first, second) = (
+        AgentId::from_uuid(v7()).unwrap(),
+        AgentId::from_uuid(v7()).unwrap(),
+    );
+    let mut writer = Writer::new();
+    writer.entry(a_compaction_of(first, EntryId::from_uuid(v7()).unwrap()));
+    writer.entry(a_compaction_of(second, EntryId::from_uuid(v7()).unwrap()));
+    assert_eq!(writer.draft.refusal().unwrap().code, "disallowed_kind");
 }

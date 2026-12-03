@@ -93,6 +93,13 @@ pub fn close(mut judged: Judged, closing: &Closing) -> Result<Closed, EngineErro
     }
     let wanted = requested(closing)?;
     let decided = if let Some(refusal) = &judged.refusal {
+        tracing::warn!(
+            code = refusal.code,
+            seq = ?refusal.seq,
+            object_id = ?refusal.object_id,
+            location = ?refusal.location,
+            "a message is closed failed: its stream was refused"
+        );
         failed_by(refusal.code)?
     } else if closing.requested() == Kind::Completed {
         if was_producing {
@@ -101,7 +108,15 @@ pub fn close(mut judged: Judged, closing: &Closing) -> Result<Closed, EngineErro
             let completed = closure_entry(closure_id, wanted.reason.clone())?;
             match judged.turn.would_refuse(&completed) {
                 None => wanted,
-                Some(error) => failed_by(MessageInvalidError::of_library(error.code()).as_str())?,
+                Some(error) => {
+                    tracing::warn!(
+                        code = error.code().as_str(),
+                        object_id = ?error.object_id(),
+                        location = ?error.location(),
+                        "a message is closed failed: its closure was refused"
+                    );
+                    failed_by(MessageInvalidError::of_library(error.code()).as_str())?
+                }
             }
         }
     } else {

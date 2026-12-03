@@ -45,7 +45,7 @@ member's read mark — and serves them, live, to their members.
   (`thread.set_title`) or by a runner (`threadsSetTitle`, for any thread);
   naming a conversation is the commanding services' and the runners' concern.
 
-**Status: 0.13.0.** See [CHANGELOG.md](CHANGELOG.md).
+**Status: 0.13.1.** See [CHANGELOG.md](CHANGELOG.md).
 
 ## Layout
 
@@ -81,6 +81,13 @@ role), the NATS streams `INTEGRATION_CMD`, `INTEGRATION_EVT` (bounded
 `max_age`) and `STREAMING_threads` (subjects `stream.threads.>`, `max_age`
 within 24 h), the `PUBLISHED_LANGUAGE` KV bucket, and an S3-compatible bucket
 honouring POST-policy checksum conditions.
+
+## Deploy: 0.13.0 → 0.13.1
+
+0.13.1 is additive: Threads stores a compaction, and a runner may send one.
+Migration `9800000010` widens two CHECK lists and changes no row. Senders move
+to `contract-threads` 0.10.1 (`br-llm-messages` 2.2.0) to build a compaction;
+those still on 0.10.0 keep working.
 
 ## Deploy: 0.12 → 0.13
 

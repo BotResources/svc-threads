@@ -24,6 +24,7 @@ pub mod draft;
 pub mod edit;
 pub mod erase;
 pub mod graphql;
+pub mod history;
 pub mod retired;
 pub mod state;
 pub mod store;

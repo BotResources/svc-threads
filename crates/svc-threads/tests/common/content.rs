@@ -12,7 +12,7 @@
 use chrono::{DateTime, Utc};
 use contract_threads::llm::{
     AITurn, AgentId, AgentMail, AgentRequest, Author, Base64Data, BlockId, BlockStart, Citation,
-    CitationId, CitationSource, ClosureReason, ContentBlock, ConversationId, DeltaOp,
+    CitationId, CitationSource, ClosureReason, Compaction, ContentBlock, ConversationId, DeltaOp,
     DraftSnapshot, EntryId, Finalization, HumanId, HumanMessage, ImageBlock, ImageSource,
     IncomingEntry, InputTurn, MediaType, ModelName, ModelResponse, ObservedAt, OpaqueJson,
     PlainBlock, QueuePosition, RedactedThinkingBlock, ReplayFormat, ReplayMaterial, ReplayPayload,
@@ -309,6 +309,14 @@ pub fn request_accepted() -> TurnEntry {
 /// A notice of the runtime, in an input turn or an AI turn.
 pub fn runtime_notice(text: &str) -> TurnEntry {
     TurnEntry::from(RuntimeNotice::new(entry_id(), text).expect("a runtime notice"))
+}
+
+/// A checkpoint of `agent`'s history: `summary` stands for everything up to and
+/// including the entry `covers_up_to`.
+pub fn compaction(agent: &Agent, covers_up_to: EntryId, summary: &str) -> TurnEntry {
+    TurnEntry::from(
+        Compaction::new(entry_id(), agent.id, summary, covers_up_to).expect("a compaction"),
+    )
 }
 
 pub fn queue_position(position: u32) -> TurnEntry {

@@ -23,7 +23,7 @@ pub struct StreamRefusal {
 }
 
 impl StreamRefusal {
-    fn library(error: &Error) -> Self {
+    pub(super) fn library(error: &Error) -> Self {
         Self {
             seq: None,
             code: MessageInvalidError::of_library(error.code()).as_str(),
@@ -103,6 +103,33 @@ impl TurnDraft {
         self.probe.get_or_insert_with(probe_turn)
     }
 
+    /// A compaction belongs to the agent of the turn that holds it, and the
+    /// probe does not know the message's agent: it takes the agent of the first
+    /// compaction it is shown, so the library's agent rule judges the later
+    /// ones. The turn of the judgment holds the real agent and rules finally.
+    fn adopt_agent_of(&mut self, entry: &TurnEntry) {
+        let TurnEntry::Compaction(compaction) = entry else {
+            return;
+        };
+        let probe = self.probe_mut();
+        if probe.agent() == compaction.agent()
+            || probe
+                .entries()
+                .iter()
+                .any(|held| matches!(held, TurnEntry::Compaction(_)))
+        {
+            return;
+        }
+        let mut next = AITurn::open(probe.id(), compaction.agent(), probe.author().clone());
+        if probe
+            .entries()
+            .iter()
+            .all(|held| next.push_entry(held.clone()).is_ok())
+        {
+            self.probe = Some(next);
+        }
+    }
+
     fn holds_entry(&self, entry: Uuid) -> bool {
         self.items.iter().any(|item| match item {
             Item::Entry { entry: held, .. } => held.id().as_uuid() == entry,
@@ -146,6 +173,7 @@ impl TurnDraft {
                     }
                     _ => {}
                 }
+                self.adopt_agent_of(&entry);
                 self.probe_mut()
                     .push_entry(entry.clone())
                     .map_err(|error| StreamRefusal::library(&error))?;
@@ -248,6 +276,19 @@ impl TurnDraft {
         author: &Author,
         held: &HashSet<Uuid>,
     ) -> Result<Judged, EngineError> {
+        self.judge_barring(turn, agent, author, held, None)
+    }
+
+    /// The judgment cut before the item that declares the object of `barred`,
+    /// which is then the stream's refusal.
+    pub fn judge_barring(
+        &self,
+        turn: TurnId,
+        agent: AgentId,
+        author: &Author,
+        held: &HashSet<Uuid>,
+        barred: Option<&StreamRefusal>,
+    ) -> Result<Judged, EngineError> {
         let mut judged = Judged {
             turn: AITurn::open(turn, agent, author.clone()),
             items: Vec::with_capacity(self.items.len()),
@@ -258,6 +299,12 @@ impl TurnDraft {
         let declared = self.declared_by_entry()?;
         for item in &self.items {
             let ids = item_ids(item, &declared)?;
+            if let Some(barred) = barred
+                && barred.object_id.is_some_and(|id| ids.contains(&id))
+            {
+                judged.cut(barred.clone());
+                break;
+            }
             if let Some(clash) = ids.iter().find(|id| seen.contains(id) || held.contains(id)) {
                 judged.cut(StreamRefusal {
                     seq: None,

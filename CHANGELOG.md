@@ -9,6 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD publishes a version only once its
 heading exists.
 
+## 0.13.1 - 2026-12-02
+
+Threads 0.13.1 (registry patch 0.13.1): a thread stores what `br-llm-messages`
+2.2 adds, a compaction. No command, query or published language changes:
+`contract-threads` moves to 0.10.1, a pin only.
+
+### Fixed
+
+- A compaction is ruled against its thread, not against its turn alone: one that
+  covers no entry stored before it, or an entry with a runtime call of its agent
+  left open, is refused `MESSAGE_INVALID` when stored whole, and fails its
+  message when it arrives in a stream. Nothing of a message still streaming can
+  be covered by a later one.
+- A compaction sent as an entry chunk of a stream no longer closes its message
+  failed with `disallowed_kind`: the stream's probe turn took a stand-in agent,
+  which the library refuses for a compaction of any real agent. The probe now
+  takes the agent of the first compaction it folds.
+
+### Changed
+
+- A message closed failed because its stream or its closure was refused now
+  leaves a warning in the log (code, sequence, object, location).
+
+### Added
+
+- A compaction entry (`compaction`) is stored in an input turn and in an AI
+  turn of its agent, through `message.store` and through a stream's entry
+  chunk, and read back as it was sent. A compaction content block of a model
+  response is stored with its response.
+- Migration `9800000010_compaction_kinds`: the entry kind and the block kind
+  of the store admit `compaction`. The two lists are widened in place of
+  `9800000005`'s, which is not edited; no row changes.
+- A runner reading the agent context of an agent receives the library's
+  projection: it starts at that agent's latest checkpoint, and no other agent
+  receives it.
+
+### Changed
+
+- `br-llm-messages` 2.1.0 → 2.2.0.
+
 ## 0.13.0 - 2026-11-25
 
 Threads 0.13 (registry patch 0.13.0): a user message's turn carries, as the

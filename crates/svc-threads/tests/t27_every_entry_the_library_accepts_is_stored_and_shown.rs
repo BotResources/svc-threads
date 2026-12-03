@@ -23,7 +23,9 @@
 //! do not — a request accepted, a task that failed, a runtime tool call, a
 //! runtime notice while the call waits for its results (an order the library
 //! accepts since 2.1), then the results — a fifth message is an input turn
-//! holding a runtime notice, and A's opening question is the human message.
+//! holding a runtime notice, and A's opening question is the human message. A
+//! sixth message is an input turn holding a compaction of a1 (0.13.1, library
+//! 2.2) that covers a1's last response.
 //!
 //! T is created without a title, and the commands on the bus are counted
 //! before its first message: up to 0.6, an untitled thread's first `COMPLETED`
@@ -43,10 +45,10 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::content::{
-    ai_turn, assert_same_turn, call, calling, closed, closure, closure_kind, conversation_id,
-    human, input_turn, kinds_of, mail, queue_position, reply, request, request_accepted, result_of,
-    results, runtime_notice, task, task_completed, task_failed, task_started, text, to_json,
-    turn_of, turn_refusal,
+    ai_turn, assert_same_turn, call, calling, closed, closure, closure_kind, compaction,
+    conversation_id, human, input_turn, kinds_of, mail, queue_position, reply, request,
+    request_accepted, result_of, results, runtime_notice, task, task_completed, task_failed,
+    task_started, text, to_json, turn_of, turn_refusal,
 };
 use common::facts;
 use common::feed::{Live, upsert_of};
@@ -145,6 +147,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
     let failing = task();
     let lookup = call("search", serde_json::json!({ "q": "sources" }));
     let m4 = Uuid::now_v7();
+    let a1_second_answer = reply("Done with what was reachable.");
     let a1_second_turn = Turn::from(ai_turn(
         m4,
         &analyst,
@@ -158,7 +161,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
                     runtime_notice("the search is slow to answer"),
                     results(vec![result_of(&lookup, "two sources", false)]),
                 ],
-                reply("Done with what was reachable."),
+                a1_second_answer.clone(),
             ]
             .concat(),
         ),
@@ -182,10 +185,29 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
     )
     .await;
 
+    // And an input turn holding a compaction of a1 that covers a1's last
+    // response (M4's answer).
+    let m6 = Uuid::now_v7();
+    let covered = a1_second_answer[0].id();
+    let checkpoint_turn = Turn::from(input_turn(
+        m6,
+        vec![compaction(
+            &analyst,
+            covered,
+            "What was reachable was found.",
+        )],
+    ));
+    store(
+        &ctx,
+        whole_message(t, m6, &analyst, &checkpoint_turn, Vec::new()),
+        MessageStatus::Completed,
+    )
+    .await;
+
     // Then (3) A's feed receives each of them.
     pushed_all(
         &mut a_feed,
-        &[m1, m2, m3, m4, m5],
+        &[m1, m2, m3, m4, m5, m6],
         "each stored message reaches A",
     )
     .await;
@@ -221,6 +243,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
             ],
         ),
         (m5, &notice_turn, vec!["runtime_notice"]),
+        (m6, &checkpoint_turn, vec!["compaction"]),
     ] {
         let view = message_view(&ctx, &a.passport, t, message).await;
         assert_eq!(kinds_of(&view), kinds, "{view}");
@@ -230,7 +253,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
     // And every kind the library lists is among what members read: A's
     // question holds the human message.
     let mut read = BTreeSet::new();
-    for message in [m0, m1, m2, m3, m4, m5] {
+    for message in [m0, m1, m2, m3, m4, m5, m6] {
         read.extend(kinds_of(&message_view(&ctx, &a.passport, t, message).await));
     }
     for kind in TurnEntryKind::ALL {
@@ -249,6 +272,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
         queued_turn.clone(),
         a1_second_turn.clone(),
         notice_turn.clone(),
+        checkpoint_turn.clone(),
     ]);
     assert_eq!(
         conversation,
@@ -334,7 +358,7 @@ async fn t27_every_entry_the_library_accepts_is_stored_and_shown_with_no_behavio
     a_feed.silence("a refused message reaches no one").await;
     assert_eq!(
         message_ids(&ctx, &a.passport, t).await,
-        vec![m0, m1, m2, m3, m4, m5]
+        vec![m0, m1, m2, m3, m4, m5, m6]
     );
 
     // When whole AI turns closed otherwise than completed are stored:

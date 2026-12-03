@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::close;
 use super::closure::Closing;
 use super::draft::{Judged, StreamRefusal, TurnDraft};
+use super::history;
 use super::state::{Message, MessageAuthor, MessageState};
 use super::store;
 use super::stream::{LegacyContent, TurnContent};
@@ -46,6 +47,7 @@ pub async fn judge_streams(
     if declared.is_empty() {
         return Ok(judged);
     }
+    let mut taken = Vec::with_capacity(streams.len());
     let holders = store::holders(conn, &declared).await?;
     for ((message, stream), first) in streams.iter().zip(judged.iter_mut()) {
         let held: HashSet<Uuid> = holders
@@ -57,6 +59,15 @@ pub async fn judge_streams(
         if clashes {
             let (turn, agent, author) = turn_of(message)?;
             *first = stream.judge(turn, agent, &author, &held)?;
+        }
+        taken.push(held);
+    }
+    for (((message, stream), judged), held) in streams.iter().zip(judged.iter_mut()).zip(taken) {
+        let content = judged.content()?;
+        if let Some(error) = history::compaction_refusal(conn, message, &content).await? {
+            let (turn, agent, author) = turn_of(message)?;
+            let barred = StreamRefusal::library(&error);
+            *judged = stream.judge_barring(turn, agent, &author, &held, Some(&barred))?;
         }
     }
     Ok(judged)

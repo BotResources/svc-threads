@@ -18,7 +18,7 @@ use super::content::{
 };
 use super::state::{Message, MessageAuthor, MessageState};
 use super::transitions::{self, NewMessage};
-use super::{MessageCause, message_cause, store, watch};
+use super::{MessageCause, history, message_cause, store, watch};
 use crate::command::{Call, Inbound, MessageOutcome, Refusal, answer_message};
 use crate::fault::Fault;
 use crate::slices::artifact::lifecycle;
@@ -330,6 +330,11 @@ async fn store_message(
         },
         &call.meta,
     )?;
+    if let Some(error) =
+        history::compaction_refusal(cx.connection(), &message, &message.content).await?
+    {
+        return Ok(Err(refusal_of(&error)));
+    }
     cx.create(&message).await?;
     lifecycle::attach(cx, artifacts, message.id, &call.meta).await?;
     if status == MessageStatus::Streaming {
