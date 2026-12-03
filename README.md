@@ -102,6 +102,25 @@ fields on `ThreadView`.
 - **A service that holds rows about messages** subscribes to `thread.forked`
   to copy them for the fork: the copy of an origin message is
   `fork_copy_id(fork, message id)`.
+- **No rollback once a fork has copied an artifact.** A fork's artifacts
+  share the bytes of the artifacts they copy. 0.13.x on the migrated schema
+  does not know that: removing an artifact there releases its blob to the
+  engine, whose reaper then deletes bytes a fork still holds. Roll back only
+  while no fork holds an artifact; after that, roll forward.
+- **Known limit: a read access outlives its artifact while the bytes are
+  shared.** The engine has no server-side copy, so a fork shares the bytes it
+  copies. A read access signed before an artifact is removed keeps serving
+  until it expires (the engine's download lifetime, 15 minutes by default)
+  while another thread still holds the same bytes. No new read access is
+  given for the removed artifact.
+- **A fork holds its origin's lock while it copies.** At the ceiling of
+  10,000 messages (realistic AI turns: a thinking, a cited text and a tool
+  call, its result, three annotations; 20 artifacts), measured on a laptop
+  against a local PostgreSQL with a release build: the copy holds the
+  origin's lock about 2.4 s, the fork is answered in about 2.4 s, most of it
+  writing the copies. A command on the origin waits that long behind it, under
+  the engine's 5 s lock timeout; one that times out is redelivered. Plan for
+  more on slower storage: the time grows with the size of what is copied.
 
 ## Deploy: 0.13.0 → 0.13.1
 
