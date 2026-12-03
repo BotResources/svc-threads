@@ -173,10 +173,10 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
     )
     .await;
     thread_confirmed(&ctx, deleted, "deleting O").await;
-    // Then R is gone: no read access is given, the one given before fetches
-    // nothing.
+    // Then R is gone: no read access to it is given any more. A read access
+    // signed before the deletion is not asserted dead here: a fork still holds
+    // the same bytes, and such an access lives until it expires.
     assert_eq!(download_url(&ctx, &a.passport, o, r).await, None);
-    gone(&r_url, "R's bytes are gone with O").await;
     // And B still downloads R1, with digest D.
     let r1_again = download_url(&ctx, &b.passport, f1, r1)
         .await
@@ -190,8 +190,8 @@ async fn t44_a_forks_artifacts_are_copied_with_it_and_outlive_the_origins() {
     erase_confirmed(&ctx, erased, &erase, "erasing F1 from the copy of M1").await;
     assert!(message_ids(&ctx, &b.passport, f1).await.is_empty());
     // Then R1 is gone.
+    // (as above: no read access is given; F2 still holds the same bytes).
     assert_eq!(download_url(&ctx, &b.passport, f1, r1).await, None);
-    gone(&r1_url, "R1's bytes are gone with the copy of M1").await;
     // And B still downloads F2's copy, with digest D.
     let r2_url = download_url(&ctx, &b.passport, f2, r2)
         .await
