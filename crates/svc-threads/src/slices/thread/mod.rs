@@ -7,6 +7,8 @@
 //! - `transitions`: the guarded transition of each command, which is its one
 //!   decision, and the facts it records;
 //! - `commands`: the reactions to the thread commands, each answered once;
+//! - `fork`: `thread.fork`, a new thread holding a copy of another up to one
+//!   of its messages (its decision, the copies' ids, its transaction);
 //! - `runner_title`: a runner's `threadsSetTitle`, the second ingress of
 //!   `thread.set_title` (same transition, same save and impact);
 //! - `resolution`: resolving and reopening a thread, and the gate it puts on
@@ -27,16 +29,19 @@
 //! - `graphql`: the roots.
 //!
 //! Reactivity ledger of the threads view (`threadsThreads`, `threadsThread`,
-//! `threadsChildThreads`, `threadsThreadsDeltas`, and the thread member of
-//! `threadsThreadDeltas`). `threadsChildThreads` is a query only — a page of a
-//! parent's children the caller is a member of, the same projection — with no
-//! live window, so its rows follow no impact of their own:
+//! `threadsChildThreads`, `threadsForks`, `threadsThreadsDeltas`, and the
+//! thread member of `threadsThreadDeltas`). `threadsChildThreads` and
+//! `threadsForks` are queries only — a page of a parent's children, or of an
+//! origin's forks, the caller is a member of, the same projection — with no
+//! live window, so their rows follow no impact of their own. A fork is a
+//! created thread: it enters its members' lists like any other, and forking
+//! never changes, nor impacts, its origin:
 //!
 //! | input | change cause | impact | delta |
 //! |---|---|---|---|
-//! | thread row (title, status, last activity, origin) | set title (command or runner), close, a message stored, a streamed message closed by its writer | resource, `thread` noun | Upsert; the open head repopulates on activity |
+//! | thread row (title, status, last activity, origin, fork origin) | set title (command or runner), close, a message stored, a streamed message closed by its writer | resource, `thread` noun | Upsert; the open head repopulates on activity |
 //! | resolution (resolved by, resolved at) | resolve, reopen | resource, `thread` noun | Upsert |
-//! | members | create, add/remove members | resource, `thread` noun + principal facts of each user added or removed (`MEMBERSHIP_DEPS`) | Upsert; Remove for a removed member (visibility lost); Upsert for an added one (visibility gained) |
+//! | members | create, fork, add/remove members | resource, `thread` noun + principal facts of each user added or removed (`MEMBERSHIP_DEPS`) | Upsert; Remove for a removed member (visibility lost); Upsert for an added one (visibility gained) |
 //! | resources | add/remove resource ids | resource, `thread` noun | Upsert |
 //! | read marks | the member's own gesture | resource, `thread_reader` noun (re-render by key, no list repopulation) | Upsert to the reader (only their own mark shows); no delta to the others |
 //! | read marks | member removal | with the membership change | as members |
@@ -52,6 +57,7 @@
 pub mod commands;
 pub mod decision;
 pub mod departure;
+pub mod fork;
 pub mod graphql;
 pub mod offer;
 pub mod read_mark;
@@ -100,6 +106,7 @@ pub fn register(engine: &mut Engine<ThreadsPrincipal>) -> Result<(), EngineError
     engine.register_offer::<resources_offer::ResourcesOffer>()?;
 
     engine.register_reaction("threads-thread-create", commands::create)?;
+    engine.register_reaction("threads-thread-fork", fork::fork)?;
     engine.register_reaction("threads-thread-add-members", commands::add_members)?;
     engine.register_reaction("threads-thread-remove-members", commands::remove_members)?;
     engine.register_reaction(
