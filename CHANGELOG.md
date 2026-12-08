@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD publishes a version only once its
 heading exists.
 
+## 0.14.1
+
+Threads 0.14 (registry patch 0.14.1): the service moves to `br-service-engine`
+0.5.1. No change of contract, no migration, `contract-threads` stays 0.11.0.
+
+### Changed
+
+- **The members, summary and resources entries of a thread are published right
+  after the commit that changed them.** They were published at the next beat of
+  the engine, up to one second later, while `thread.confirmed` and
+  `thread.forked` left at once: a service that received the event then waited
+  for the members entry (a forked or new thread took up to a second more to be
+  usable by its consumers). Engine 0.5.1 publishes an offer after the render
+  pass that follows the commit; the beat stays the catch-up.
+- Engine pin `br-service-engine/v0.4.2` → `br-service-engine/v0.5.1`. Line 0.5
+  adds `promote_blob`, which Threads does not call; no source change.
+
 ## 0.14.0
 
 Threads 0.14 (registry patch 0.14.0): a thread is forked from one of its
