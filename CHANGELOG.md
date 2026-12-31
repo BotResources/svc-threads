@@ -24,6 +24,8 @@ Threads 0.14 (registry patch 0.14.2): the service moves to `br-service-engine`
 
 - Engine pin `br-service-engine/v0.5.1` → `br-service-engine/v0.5.2`. No source
   change.
+- `serde` 1.0.229, withdrawn by its authors after 0.14.1, goes back to 1.0.228 in
+  the lock.
 
 ## 0.14.1
 
