@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release headings are plain `## x.y.z`: CD publishes a version only once its
 heading exists.
 
+## 0.14.2
+
+Threads 0.14 (registry patch 0.14.2): the service moves to `br-service-engine`
+0.5.2. No change of contract, no migration, `contract-threads` stays 0.11.0.
+
+### Fixed
+
+- **A request that is cut while its database transaction opens no longer leaves
+  that transaction open on a pooled connection.** Before, a later request on the
+  same connection could run inside it, and what it wrote could be lost.
+
+### Changed
+
+- Engine pin `br-service-engine/v0.5.1` → `br-service-engine/v0.5.2`. No source
+  change.
+
 ## 0.14.1
 
 Threads 0.14 (registry patch 0.14.1): the service moves to `br-service-engine`
